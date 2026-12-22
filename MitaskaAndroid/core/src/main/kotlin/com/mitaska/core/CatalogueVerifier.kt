@@ -1,12 +1,13 @@
 package com.mitaska.core
 
 import kotlinx.serialization.json.*
-import java.security.KeyFactory
 import java.security.MessageDigest
-import java.security.Signature
-import java.security.spec.X509EncodedKeySpec
 import java.time.Instant
 import java.util.Base64
+import net.i2p.crypto.eddsa.EdDSAEngine
+import net.i2p.crypto.eddsa.EdDSAPublicKey
+import net.i2p.crypto.eddsa.spec.EdDSANamedCurveTable
+import net.i2p.crypto.eddsa.spec.EdDSAPublicKeySpec
 
 /**
  * Verifies the backend's Ed25519 signature against a public key pinned in the
@@ -34,12 +35,10 @@ class CatalogueVerifier(
             throw CatalogueException.InvalidKey()
         }
 
-        val x509Prefix = byteArrayOf(
-            0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00
-        )
         val publicKey = try {
-            KeyFactory.getInstance("Ed25519")
-                .generatePublic(X509EncodedKeySpec(x509Prefix + rawKey))
+            val curve = EdDSANamedCurveTable.getByName("Ed25519")
+                ?: throw IllegalStateException("Ed25519 curve unavailable")
+            EdDSAPublicKey(EdDSAPublicKeySpec(rawKey, curve))
         } catch (_: Exception) {
             throw CatalogueException.InvalidKey()
         }
@@ -50,7 +49,7 @@ class CatalogueVerifier(
         }
         val canonical = canonicalPayload(envelope.payload)
         val valid = try {
-            Signature.getInstance("Ed25519").run {
+            EdDSAEngine(MessageDigest.getInstance(publicKey.params.hashAlgorithm)).run {
                 initVerify(publicKey)
                 update(canonical.toByteArray(Charsets.UTF_8))
                 verify(signatureBytes)
