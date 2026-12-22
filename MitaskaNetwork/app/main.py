@@ -236,6 +236,29 @@ def ingest_candidates(items: list[CandidateInput]):
     return {"accepted": accepted, "rejected_unapproved_source": rejected}
 
 
+@app.get("/internal/v1/probe-queue", dependencies=[Depends(require_ingest_token)])
+def probe_queue(probe_region: str, limit: int = 50):
+    allowed_regions = {item.strip() for item in settings.allowed_probe_regions.split(",") if item.strip()}
+    if probe_region not in allowed_regions:
+        raise HTTPException(403, "Probe region is not approved")
+    if not 1 <= limit <= 100:
+        raise HTTPException(422, "limit must be between 1 and 100")
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=settings.health_max_age_seconds)
+    with SessionLocal() as db:
+        rows = db.scalars(select(Candidate).where(
+            Candidate.active.is_(True),
+            (Candidate.checked_at.is_(None)) | (Candidate.checked_at < cutoff),
+        ).order_by(Candidate.checked_at.asc().nullsfirst()).limit(limit)).all()
+        candidates = [{
+            "id": row.id, "kind": row.kind, "host": row.host, "port": row.port,
+            "secret": decrypt(row.secret_encrypted),
+            "username": decrypt(row.username_encrypted),
+            "password": decrypt(row.password_encrypted),
+            "source_id": row.source_id,
+        } for row in rows]
+    return {"probe_region": probe_region, "candidates": candidates}
+
+
 @app.post("/internal/v1/candidates/{candidate_id}/health", dependencies=[Depends(require_ingest_token)])
 def update_health(candidate_id: str, health: HealthInput):
     allowed_regions = {item.strip() for item in settings.allowed_probe_regions.split(",") if item.strip()}
