@@ -2,19 +2,20 @@
 
 First backend increment for Mitaska Connect. Provides a small catalogue API and authenticated ingestion endpoints.
 
-## Run locally
+## Run locally with PostgreSQL
 
 ```bash
 cd MitaskaNetwork
-python -m venv .venv
-. .venv/bin/activate
-pip install -r requirements.txt
 cp .env.example .env
-# Set all three secrets before starting; never commit .env.
-uvicorn app.main:app --reload
+# Generate and set POSTGRES_PASSWORD, MITASKA_ENCRYPTION_KEY,
+# MITASKA_SIGNING_PRIVATE_KEY and MITASKA_INGEST_TOKEN.
+# Keep .env private; never commit it.
+docker compose up --build -d
+docker compose logs -f api collector
 ```
 
-The API is available at `http://127.0.0.1:8000`; OpenAPI docs at `/docs`.
+The API is bound to localhost at `http://127.0.0.1:8000`; OpenAPI docs at `/docs`.
+The collector runs on a five-minute schedule. With `MITASKA_PROXY_FEEDS=[]`, it intentionally discovers nothing until reviewed feed sources are configured. For local Python-only development, install requirements and run `uvicorn app.main:app --reload`.
 
 ## Endpoints
 
@@ -22,7 +23,7 @@ The API is available at `http://127.0.0.1:8000`; OpenAPI docs at `/docs`.
 - `GET /v1/keys` — Ed25519 public verification key.
 - `GET /v1/catalogue?region=...` — fresh, healthy candidates sorted by latency, signed with Ed25519.
 - `POST /internal/v1/candidates` — authenticated batch ingestion from explicitly approved source IDs.
-- `POST /internal/v1/candidates/{id}/health` — authenticated health result submission by a trusted probe worker.
+- `POST /internal/v1/candidates/{id}/health` — authenticated regional health result submission by an approved probe worker. A candidate needs a quorum of distinct approved regions before publication.
 
 ## Security boundaries
 
@@ -36,4 +37,4 @@ The API is available at `http://127.0.0.1:8000`; OpenAPI docs at `/docs`.
 
 ## Current limitations
 
-This is a backend scaffold, not a deployed production service. The catalogue starts empty. No public proxy sources, scheduled collector, Telegram-protocol probe, iOS polling, or automatic client failover is enabled yet. SQLite is for local development only; set `MITASKA_DATABASE_URL` to PostgreSQL in production.
+This is a backend scaffold, not a deployed production service. The catalogue starts empty. The scheduler and collector are implemented but require reviewed feeds and deployment secrets. Regional Telegram-protocol probe workers, iOS polling, and automatic client failover are not yet implemented. SQLite is for local development only; Docker Compose uses PostgreSQL.
