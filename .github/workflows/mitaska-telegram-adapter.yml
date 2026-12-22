@@ -18,7 +18,7 @@ concurrency:
 jobs:
   compile-adapter:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,8 +41,10 @@ jobs:
           path: telegram-android
           submodules: recursive
           persist-credentials: false
-      - name: Install upstream Android SDK components
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+      - name: Set up Android SDK tools and upstream components
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018 cmake;3.22.1'
       - name: Apply compile-only overlay
         run: python3 MitaskaAndroid/telegram-integration/prepare_upstream.py telegram-android MitaskaAndroid/core/build/libs/core.jar
       - name: Compile against actual Telegram Android classes
