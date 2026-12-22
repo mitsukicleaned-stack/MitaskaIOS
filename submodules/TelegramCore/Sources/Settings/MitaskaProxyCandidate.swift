@@ -89,6 +89,18 @@ public extension ProxySettings {
     }
 }
 
+/// Persist a Mitaska-selected proxy through Telegram's normal AccountManager
+/// settings pipeline. Telegram's existing network observers then apply the
+/// updated shared proxy settings; the Mitaska service never handles message data.
+public func applyMitaskaProxyCandidate(
+    accountManager: AccountManager<TelegramAccountManagerTypes>,
+    candidate: MitaskaProxyCandidate
+) -> Signal<Bool, NoError> {
+    return updateProxySettingsInteractively(accountManager: accountManager) { current in
+        current.replacingActiveServer(with: candidate)
+    }
+}
+
 private extension Data {
     init?(hexOrBase64 value: String) {
         if value.count.isMultiple(of: 2), value.allSatisfy({ $0.isHexDigit }) {
