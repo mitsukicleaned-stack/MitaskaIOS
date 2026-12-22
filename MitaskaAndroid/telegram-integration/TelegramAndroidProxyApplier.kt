@@ -15,6 +15,16 @@ import com.mitaska.core.TelegramProxyApplier
  * It delegates transport to Telegram's own native MTProto/SOCKS implementation.
  */
 class TelegramAndroidProxyApplier : TelegramProxyApplier {
+    suspend fun disable() = withContext(Dispatchers.Main.immediate) {
+        MessagesController.getGlobalMainSettings().edit()
+            .putBoolean("proxy_enabled", false)
+            .apply()
+        SharedConfig.currentProxy = null
+        ConnectionsManager.setProxySettings(false, null)
+        NotificationCenter.getGlobalInstance()
+            .postNotificationName(NotificationCenter.proxySettingsChanged)
+    }
+
     override suspend fun apply(candidate: ProxyCandidate) = withContext(Dispatchers.Main.immediate) {
         val type = when (candidate.kind) {
             "mtproto" -> ProxySettings.Type.MTPROTO
@@ -35,9 +45,7 @@ class TelegramAndroidProxyApplier : TelegramProxyApplier {
 
         SharedConfig.loadProxyList()
         val proxyInfo = SharedConfig.addProxy(SharedConfig.ProxyInfo(settings))
-        proxyInfo.ping = candidate.latencyMs.toLong()
-        proxyInfo.available = true
-        proxyInfo.availableCheckTime = android.os.SystemClock.elapsedRealtime()
+        // Server-side latency is not a native device-side availability measurement.
         SharedConfig.currentProxy = proxyInfo
 
         MessagesController.getGlobalMainSettings().edit()
@@ -50,14 +58,7 @@ class TelegramAndroidProxyApplier : TelegramProxyApplier {
             .putBoolean("proxy_enabled", true)
             .apply()
 
-        ConnectionsManager.setProxySettings(
-            true,
-            candidate.host,
-            candidate.port,
-            candidate.username.orEmpty(),
-            candidate.password.orEmpty(),
-            candidate.secret.orEmpty()
-        )
+        ConnectionsManager.setProxySettings(true, settings)
         SharedConfig.saveProxyList()
         NotificationCenter.getGlobalInstance()
             .postNotificationName(NotificationCenter.proxySettingsChanged)
