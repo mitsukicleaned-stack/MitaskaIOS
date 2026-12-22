@@ -59,7 +59,7 @@ class ProxyFailoverManagerTest {
         ))
         manager.connectBest()
         assertEquals("b", manager.onActiveProxyFailed()?.id)
-        assertEquals("a", manager.onActiveProxyFailed()?.id)
+        assertNull(manager.onActiveProxyFailed())
         now += 5 * 60_000L
         assertEquals("a", manager.connectBest()?.id)
     }
