@@ -96,11 +96,22 @@ def collect_once() -> dict:
                       headers={"User-Agent": USER_AGENT}) as client:
         for feed in configured_feeds():
             try:
-                response = client.get(feed["url"])
-                if response.status_code != 200 or len(response.content) > MAX_FEED_BYTES:
-                    continue
+                with client.stream("GET", feed["url"]) as response:
+                    if response.status_code != 200:
+                        continue
+                    chunks = []
+                    total = 0
+                    for chunk in response.iter_bytes():
+                        total += len(chunk)
+                        if total > MAX_FEED_BYTES:
+                            chunks = []
+                            break
+                        chunks.append(chunk)
+                    if not chunks:
+                        continue
+                    body = b"".join(chunks).decode(response.encoding or "utf-8")
                 # Feed hosts are configured and validated before the request. Redirects are disabled.
-                candidates = parse_proxy_links(response.text, feed["source_id"])
+                candidates = parse_proxy_links(body, feed["source_id"])
                 batches.setdefault(feed["source_id"], []).extend(candidates)
             except (httpx.HTTPError, UnicodeError):
                 continue
@@ -109,16 +120,17 @@ def collect_once() -> dict:
         for source_id, items in batches.items():
             if not items:
                 continue
-            response = client.post(
-                f"{api_url}/internal/v1/candidates",
-                headers={"Authorization": f"Bearer {token}"},
-                json=items[:500],
-            )
-            response.raise_for_status()
-            result = response.json()
-            accepted += int(result.get("accepted", 0))
-            rejected += int(result.get("rejected_unapproved_source", 0))
-    return {"feeds_configured": len(configured_feeds()), "accepted": accepted, "rejected": rejected}
+            for offset in range(0, len(items), 500):
+                response = client.post(
+                    f"{api_url}/internal/v1/candidates",
+                    headers={"Authorization": f"Bearer {token}"},
+                    json=items[offset:offset + 500],
+                )
+                response.raise_for_status()
+                result = response.json()
+                accepted += int(result.get("accepted", 0))
+                rejected += int(result.get("rejected_unapproved_source", 0))
+    return {"feeds_configured": len(batches), "accepted": accepted, "rejected": rejected}
 
 
 if __name__ == "__main__":
