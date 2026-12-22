@@ -1,5 +1,6 @@
 import XCTest
 @testable import TelegramCore
+import MitaskaProxyEngine
 
 final class MitaskaProxyCandidateTests: XCTestCase {
     func testMapsMTProtoCandidateToNativeSettings() throws {
@@ -34,6 +35,33 @@ final class MitaskaProxyCandidateTests: XCTestCase {
             kind: .socks5(username: nil, password: nil), sourceID: "catalog",
             catalogueRevision: "1", checkedAt: Date()
         ))
+    }
+
+    func testConvertsEngineMTProtoEndpointIntoTelegramCandidate() throws {
+        let endpoint = ProxyEndpoint(
+            id: "engine-mtproto", kind: .mtproto, host: "proxy.example", port: 443,
+            secret: "aabbccdd", sourceID: "feed", discoveredAt: Date()
+        )
+        let candidate = try XCTUnwrap(MitaskaProxyCandidate(endpoint: endpoint, catalogueRevision: "7"))
+        if case let .mtp(secret) = candidate.telegramProxySettings.connection {
+            XCTAssertEqual(secret, Data([0xaa, 0xbb, 0xcc, 0xdd]))
+        } else {
+            XCTFail("Expected native MTProto connection")
+        }
+    }
+
+    func testConvertsEngineSocksEndpointIntoTelegramCandidate() throws {
+        let endpoint = ProxyEndpoint(
+            id: "engine-socks", kind: .socks5, host: "socks.example", port: 1080,
+            username: "user", password: "pass", sourceID: "feed", discoveredAt: Date()
+        )
+        let candidate = try XCTUnwrap(MitaskaProxyCandidate(endpoint: endpoint, catalogueRevision: "7"))
+        if case let .socks5(username, password) = candidate.telegramProxySettings.connection {
+            XCTAssertEqual(username, "user")
+            XCTAssertEqual(password, "pass")
+        } else {
+            XCTFail("Expected native SOCKS5 connection")
+        }
     }
 
     func testReplacingActiveServerPreservesExistingServersAndCallPreference() throws {
