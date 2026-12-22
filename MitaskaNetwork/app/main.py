@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="MITASKA_", env_file=".env", extra="ignore")
     database_url: str = "sqlite:///./mitaska.db"
     ingest_token: str = "CHANGE_ME"
+    probe_tokens: str = "{}"
     encryption_key: str = ""
     signing_private_key: str = ""
     catalogue_max_age_seconds: int = 300
@@ -108,6 +109,15 @@ def get_signing_key() -> Ed25519PrivateKey:
 def require_ingest_token(authorization: str | None = Header(default=None)) -> None:
     expected = f"Bearer {settings.ingest_token}"
     if settings.ingest_token == "CHANGE_ME" or authorization != expected:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
+
+def require_probe_token(probe_region: str, authorization: str | None) -> None:
+    try:
+        tokens = json.loads(settings.probe_tokens)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(503, "Probe token configuration is invalid") from exc
+    expected_token = tokens.get(probe_region) if isinstance(tokens, dict) else None
+    if not expected_token or authorization != f"Bearer {expected_token}":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
 
 
@@ -236,8 +246,10 @@ def ingest_candidates(items: list[CandidateInput]):
     return {"accepted": accepted, "rejected_unapproved_source": rejected}
 
 
-@app.get("/internal/v1/probe-queue", dependencies=[Depends(require_ingest_token)])
-def probe_queue(probe_region: str, limit: int = 50):
+@app.get("/internal/v1/probe-queue")
+def probe_queue(probe_region: str, limit: int = 50,
+                authorization: str | None = Header(default=None)):
+    require_probe_token(probe_region, authorization)
     allowed_regions = {item.strip() for item in settings.allowed_probe_regions.split(",") if item.strip()}
     if probe_region not in allowed_regions:
         raise HTTPException(403, "Probe region is not approved")
@@ -259,8 +271,10 @@ def probe_queue(probe_region: str, limit: int = 50):
     return {"probe_region": probe_region, "candidates": candidates}
 
 
-@app.post("/internal/v1/candidates/{candidate_id}/health", dependencies=[Depends(require_ingest_token)])
-def update_health(candidate_id: str, health: HealthInput):
+@app.post("/internal/v1/candidates/{candidate_id}/health")
+def update_health(candidate_id: str, health: HealthInput,
+                  authorization: str | None = Header(default=None)):
+    require_probe_token(health.probe_region, authorization)
     allowed_regions = {item.strip() for item in settings.allowed_probe_regions.split(",") if item.strip()}
     if health.probe_region not in allowed_regions:
         raise HTTPException(403, "Probe region is not approved")
