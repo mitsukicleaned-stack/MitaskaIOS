@@ -114,6 +114,27 @@ def require_ingest_token(authorization: str | None = Header(default=None)) -> No
 def allowed_sources() -> set[str]:
     return {item.strip() for item in settings.allowed_source_ids.split(",") if item.strip()}
 
+def evaluate_health_quorum(observations: list["HealthObservation"], now: datetime | None = None) -> tuple[int, int | None, datetime | None]:
+    """Return fresh healthy-region count, median latency and conservative freshness timestamp."""
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(seconds=settings.health_max_age_seconds)
+    latest_by_region = {}
+    for item in observations:
+        checked_at = item.checked_at
+        if checked_at.tzinfo is None:
+            checked_at = checked_at.replace(tzinfo=timezone.utc)
+        if checked_at < cutoff or checked_at > now + timedelta(seconds=60):
+            continue
+        previous = latest_by_region.get(item.probe_region)
+        if previous is None or checked_at > previous[0]:
+            latest_by_region[item.probe_region] = (checked_at, item)
+    healthy = [item for _, item in latest_by_region.values()
+               if item.reachable and item.latency_ms is not None]
+    latencies = sorted(item.latency_ms for item in healthy)
+    median = latencies[len(latencies) // 2] if len(healthy) >= settings.minimum_healthy_regions else None
+    freshness = min((checked for checked, _ in latest_by_region.values()), default=None)
+    return len(healthy), median, freshness
+
 
 class CandidateInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -246,21 +267,14 @@ def update_health(candidate_id: str, health: HealthInput):
             observation.latency_ms = health.latency_ms if health.reachable else None
             observation.checked_at = checked_at
 
-        cutoff = datetime.now(timezone.utc) - timedelta(seconds=settings.health_max_age_seconds)
         observations = db.scalars(select(HealthObservation).where(
             HealthObservation.candidate_id == candidate_id,
-            HealthObservation.checked_at >= cutoff,
         )).all()
-        latest_by_region = {}
-        for item in observations:
-            previous = latest_by_region.get(item.probe_region)
-            if previous is None or item.checked_at >= previous.checked_at:
-                latest_by_region[item.probe_region] = item
-        healthy = [item for item in latest_by_region.values() if item.reachable and item.latency_ms is not None]
-        row.reachable = len(healthy) >= settings.minimum_healthy_regions
-        row.latency_ms = sorted(item.latency_ms for item in healthy)[len(healthy) // 2] if row.reachable else None
-        row.checked_at = min((item.checked_at for item in latest_by_region.values()), default=checked_at)
-    return {"updated": True, "healthy_regions": len(healthy),
+        healthy_count, median_latency, freshness = evaluate_health_quorum(observations)
+        row.reachable = median_latency is not None
+        row.latency_ms = median_latency
+        row.checked_at = freshness
+    return {"updated": True, "healthy_regions": healthy_count,
             "required_healthy_regions": settings.minimum_healthy_regions,
             "catalogue_eligible": row.reachable}
 
