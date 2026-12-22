@@ -11,6 +11,7 @@ public actor MitaskaProxyCoordinator {
     private let selectionPolicy: ProxySelectionPolicy
     private let applySelection: @Sendable (ProxyEndpoint) async throws -> Void
     private var activeEndpointID: String?
+    private var monitorTask: Task<Void, Never>?
 
     public init(
         catalogueClient: ProxyCatalogueClient,
@@ -45,6 +46,40 @@ public actor MitaskaProxyCoordinator {
     public func clearActiveSelection() {
         activeEndpointID = nil
     }
+
+    /// Starts periodic catalogue refresh while the app is active. The app should
+    /// also call connectionDidFail() immediately when Telegram reports proxy failure.
+    public func startMonitoring(
+        interval: TimeInterval = 300,
+        onFailure: (@Sendable (Error) -> Void)? = nil
+    ) {
+        monitorTask?.cancel()
+        let safeInterval = max(30, interval)
+        monitorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    _ = try await self?.refreshAndSelect()
+                } catch {
+                    onFailure?(error)
+                }
+                try? await Task.sleep(nanoseconds: UInt64(safeInterval * 1_000_000_000))
+            }
+        }
+    }
+
+    public func stopMonitoring() {
+        monitorTask?.cancel()
+        monitorTask = nil
+    }
+
+    /// Call from Telegram's connection-state callback when the active proxy fails.
+    /// Clearing the active ID forces immediate selection of the best fresh candidate.
+    @discardableResult
+    public func connectionDidFail() async throws -> ProxyEndpoint {
+        activeEndpointID = nil
+        return try await refreshAndSelect()
+    }
+
 
     private static func map(
         _ candidates: [SignedProxyCatalogue.Candidate]
