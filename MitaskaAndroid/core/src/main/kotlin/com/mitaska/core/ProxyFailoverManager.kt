@@ -37,6 +37,11 @@ class ProxyFailoverManager(
         }
     }
 
+    /** Restores the proxy currently active in Telegram when the manager starts. */
+    fun restoreActive(candidateId: String?) {
+        state.updateAndGet { it.copy(activeCandidateId = candidateId, lastSwitchReason = "restored") }
+    }
+
     suspend fun connectBest(): ProxyCandidate? {
         val candidate = bestCandidate(excluding = null) ?: return null
         applier.apply(candidate)
@@ -47,7 +52,10 @@ class ProxyFailoverManager(
     suspend fun onActiveProxyFailed(): ProxyCandidate? {
         val currentId = state.get().activeCandidateId
         if (currentId != null) failedUntil[currentId] = nowMillis() + failureCooldownMillis
-        val next = bestCandidate(excluding = currentId) ?: return null
+        val next = bestCandidate(excluding = currentId) ?: run {
+            state.updateAndGet { it.copy(activeCandidateId = null, lastSwitchReason = "no-healthy-proxy") }
+            return null
+        }
         applier.apply(next)
         state.updateAndGet { it.copy(activeCandidateId = next.id, lastSwitchReason = "connection-failure") }
         return next
