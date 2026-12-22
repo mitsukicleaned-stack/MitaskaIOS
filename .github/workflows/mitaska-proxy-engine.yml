@@ -36,3 +36,6 @@ jobs:
         run: pip install -r MitaskaNetwork/requirements.txt
       - name: Compile backend
         run: python -m compileall -q MitaskaNetwork/app
+      - name: Run backend unit tests
+        working-directory: MitaskaNetwork
+        run: python -m unittest discover -s tests -v
