@@ -267,6 +267,7 @@ def update_health(candidate_id: str, health: HealthInput):
             observation.latency_ms = health.latency_ms if health.reachable else None
             observation.checked_at = checked_at
 
+        db.flush()
         observations = db.scalars(select(HealthObservation).where(
             HealthObservation.candidate_id == candidate_id,
         )).all()
