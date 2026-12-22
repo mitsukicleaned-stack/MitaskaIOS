@@ -25,16 +25,33 @@ class ProxyFailoverManager(
     private val minimumSwitchImprovementMillis: Int = 80
 ) {
     private val candidates = AtomicReference<List<ProxyCandidate>>(emptyList())
+    private val localScores = AtomicReference<Map<String, Int?>>(emptyMap())
     private val failedUntil = ConcurrentHashMap<String, Long>()
     private val state = AtomicReference(ProxyState())
 
     fun state(): ProxyState = state.get()
 
     fun updateCatalogue(payload: CataloguePayload) {
+        localScores.set(emptyMap())
         candidates.set(payload.candidates.sortedWith(compareBy<ProxyCandidate> { it.latencyMs }.thenBy { it.id }))
         state.updateAndGet {
             it.copy(catalogueUpdatedAtEpochSeconds = nowMillis() / 1000)
         }
+    }
+
+    fun updateLocalScores(scores: Map<String, Int?>) {
+        localScores.set(scores.toMap())
+    }
+
+    private fun score(candidate: ProxyCandidate): Int {
+        val scores = localScores.get()
+        if (scores.isEmpty()) return candidate.latencyMs
+        return scores[candidate.id] ?: (120_001 + candidate.latencyMs)
+    }
+
+    private fun isLocallyUnavailable(candidate: ProxyCandidate): Boolean {
+        val scores = localScores.get()
+        return scores.containsKey(candidate.id) && scores[candidate.id] == null
     }
 
     /** Restores the proxy currently active in Telegram when the manager starts. */
@@ -52,6 +69,7 @@ class ProxyFailoverManager(
 
     fun clearCatalogue() {
         candidates.set(emptyList())
+        localScores.set(emptyMap())
     }
 
     suspend fun connectBest(): ProxyCandidate? {
@@ -77,7 +95,7 @@ class ProxyFailoverManager(
         val currentId = state.get().activeCandidateId ?: return connectBest()
         val current = candidates.get().firstOrNull { it.id == currentId } ?: return connectBest()
         val faster = bestCandidate(excluding = currentId) ?: return null
-        if (current.latencyMs - faster.latencyMs < minimumSwitchImprovementMillis) return null
+        if (!isLocallyUnavailable(current) && score(current) - score(faster) < minimumSwitchImprovementMillis) return null
         applier.apply(faster)
         state.updateAndGet { it.copy(activeCandidateId = faster.id, lastSwitchReason = "faster-candidate") }
         return faster
@@ -87,7 +105,7 @@ class ProxyFailoverManager(
         val now = nowMillis()
         failedUntil.entries.removeIf { it.value <= now }
         return candidates.get().asSequence()
-            .filter { it.id != excluding && (failedUntil[it.id] ?: 0L) <= now }
-            .minByOrNull { it.latencyMs }
+            .filter { it.id != excluding && (failedUntil[it.id] ?: 0L) <= now && !isLocallyUnavailable(it) }
+            .minWithOrNull(compareBy<ProxyCandidate> { score(it) }.thenBy { it.id })
     }
 }
