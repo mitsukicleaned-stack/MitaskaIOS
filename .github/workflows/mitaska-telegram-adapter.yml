@@ -1,0 +1,50 @@
+name: Mitaska Telegram Android Adapter
+
+on:
+  push:
+    branches: ["feature/mitaska-proxy-engine"]
+    paths:
+      - "MitaskaAndroid/telegram-integration/**"
+      - ".github/workflows/mitaska-telegram-adapter.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mitaska-telegram-adapter-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile-adapter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: MitaskaAndroid
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Build tested Mitaska JVM core
+        run: gradle --no-daemon -p MitaskaAndroid :core:test :core:jar
+      - name: Checkout official Telegram Android at a fixed revision
+        uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Telegram-Android
+          ref: 4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7
+          path: telegram-android
+          submodules: recursive
+          persist-credentials: false
+      - name: Install upstream Android SDK components
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+      - name: Apply compile-only overlay
+        run: python3 MitaskaAndroid/telegram-integration/prepare_upstream.py telegram-android MitaskaAndroid/core/build/libs/core.jar
+      - name: Compile against actual Telegram Android classes
+        working-directory: telegram-android
+        run: bash ./gradlew --no-daemon :TMessagesProj:compileDebugKotlin
