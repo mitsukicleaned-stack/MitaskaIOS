@@ -1,6 +1,7 @@
 package com.mitaska.core
 
 import kotlinx.serialization.json.*
+import kotlinx.serialization.json.encodeToJsonElement
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.Base64
