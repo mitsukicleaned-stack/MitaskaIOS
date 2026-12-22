@@ -86,11 +86,9 @@ public actor MitaskaProxyCoordinator {
     ) -> (endpoints: [ProxyEndpoint], health: [ProxyHealth]) {
         var endpoints: [ProxyEndpoint] = []
         var health: [ProxyHealth] = []
-        let formatter = ISO8601DateFormatter()
-
         for candidate in candidates {
             guard let kind = ProxyEndpoint.Kind(rawValue: candidate.kind),
-                  let checkedAt = formatter.date(from: candidate.checkedAt),
+                  let checkedAt = parseISO8601(candidate.checkedAt),
                   let port = UInt16(exactly: candidate.port) else { continue }
             let endpoint = ProxyEndpoint(
                 id: candidate.id,
@@ -113,5 +111,14 @@ public actor MitaskaProxyCoordinator {
             ))
         }
         return (endpoints, health)
+    }
+
+    private static func parseISO8601(_ value: String) -> Date? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: value) { return date }
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        return standard.date(from: value)
     }
 }
