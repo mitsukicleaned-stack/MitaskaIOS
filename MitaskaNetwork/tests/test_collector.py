@@ -15,6 +15,14 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(result[0]["kind"], "mtproto")
         self.assertEqual(result[0]["port"], 443)
 
+    def test_parses_socks5_deep_links(self):
+        text = "tg://socks?server=socks.example&port=1080&user=demo&pass=secret"
+        result = parse_proxy_links(text, "feed-a")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["kind"], "socks5")
+        self.assertEqual(result[0]["username"], "demo")
+        self.assertEqual(result[0]["password"], "secret")
+
     def test_rejects_invalid_ports_and_missing_secret(self):
         text = (
             "tg://proxy?server=proxy.example&port=70000&secret=abcdef "
