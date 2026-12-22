@@ -1,0 +1,109 @@
+name: Mitaska Android offline runtime smoke
+on:
+  push:
+    branches: ["feature/mitaska-proxy-engine"]
+    paths:
+      - ".github/workflows/mitaska-offline-runtime.yml"
+      - "MitaskaAndroid/test-stand/**"
+      - "MitaskaAndroid/core/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: mitaska-offline-runtime-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: MitaskaAndroid
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 emulator system-images;android-35;default;x86_64'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Build the ABI-independent offline diagnostic
+        run: |
+          gradle --no-daemon -p MitaskaAndroid/test-stand :core:test :app:assembleDebug
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions MitaskaAndroid/test-stand/app/build/outputs/apk/debug/app-debug.apk > permissions.txt
+          if grep -F 'android.permission.INTERNET' permissions.txt; then exit 1; fi
+      - name: Install and test on Android emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          echo no | avdmanager create avd -n mitaska_test -k 'system-images;android-35;default;x86_64' --force
+          "$ANDROID_HOME/emulator/emulator" -avd mitaska_test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on > emulator.log 2>&1 &
+          trap 'adb logcat -d > device.log || true; adb emu kill || true' EXIT
+          timeout 300 adb wait-for-device
+          for i in $(seq 1 120); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb install MitaskaAndroid/test-stand/app/build/outputs/apk/debug/app-debug.apk
+          adb shell am start -W -n com.mitaska.teststand/.MainActivity
+          python3 - <<'PY'
+          import re
+          import subprocess
+          import time
+          import xml.etree.ElementTree as ET
+
+          def dump():
+              subprocess.run(["adb", "shell", "uiautomator", "dump", "/sdcard/mitaska.xml"], check=True, timeout=30, stdout=subprocess.DEVNULL)
+              data = subprocess.check_output(["adb", "shell", "cat", "/sdcard/mitaska.xml"], timeout=10)
+              return ET.fromstring(data)
+
+          def until(predicate, attempts=15):
+              for _ in range(attempts):
+                  try:
+                      result = predicate(dump())
+                      if result:
+                          return result
+                  except (subprocess.SubprocessError, ET.ParseError):
+                      pass
+                  time.sleep(2)
+              raise AssertionError("Expected offline diagnostic UI was not observed")
+
+          def find_button(root):
+              for node in root.iter("node"):
+                  if node.get("text", "").casefold() == "run all offline checks" and node.get("enabled") == "true":
+                      return node.get("bounds")
+
+          bounds = until(find_button)
+          x1,y1,x2,y2 = map(int, re.findall(r"\d+", bounds))
+          subprocess.run(["adb", "shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2)], check=True)
+          expected = "PASS — automatic, failover, manual, outage, disabled, signature and expiry"
+          root = until(lambda root: root if any(expected in n.get("text", "") for n in root.iter("node")) else None)
+          ET.ElementTree(root).write("offline-smoke.xml", encoding="utf-8")
+          print(expected)
+          PY
+          adb exec-out screencap -p > offline-smoke.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Mitaska-offline-runtime-evidence
+          path: |
+            emulator.log
+            device.log
+            offline-smoke.xml
+            offline-smoke.png
+            permissions.txt
+          if-no-files-found: warn
+          retention-days: 7
