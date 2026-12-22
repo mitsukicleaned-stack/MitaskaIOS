@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     encryption_key: str = ""
     signing_private_key: str = ""
     catalogue_max_age_seconds: int = 300
+    health_max_age_seconds: int = 180
+    minimum_healthy_regions: int = 2
+    allowed_probe_regions: str = "eu-west,us-west,ap-southeast"
     allowed_source_ids: str = "operator-curated"
     service_version: str = "0.1.0"
 
@@ -57,6 +60,17 @@ class Candidate(Base):
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+
+class HealthObservation(Base):
+    __tablename__ = "proxy_health_observations"
+    id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    candidate_id: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    probe_region: Mapped[str] = mapped_column(String(32), nullable=False)
+    reachable: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 Base.metadata.create_all(engine)
@@ -131,9 +145,17 @@ class CandidateInput(BaseModel):
 
 class HealthInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    probe_region: str = Field(min_length=2, max_length=32)
     reachable: bool
     latency_ms: int | None = Field(default=None, ge=0, le=120000)
     checked_at: datetime
+
+    @field_validator("checked_at")
+    @classmethod
+    def require_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            raise ValueError("checked_at must include a timezone")
+        return value
 
 
 class CatalogueCandidate(BaseModel):
@@ -195,16 +217,52 @@ def ingest_candidates(items: list[CandidateInput]):
 
 @app.post("/internal/v1/candidates/{candidate_id}/health", dependencies=[Depends(require_ingest_token)])
 def update_health(candidate_id: str, health: HealthInput):
-    if health.checked_at.tzinfo is None:
-        raise HTTPException(422, "checked_at must include a timezone")
+    allowed_regions = {item.strip() for item in settings.allowed_probe_regions.split(",") if item.strip()}
+    if health.probe_region not in allowed_regions:
+        raise HTTPException(403, "Probe region is not approved")
+    checked_at = health.checked_at.astimezone(timezone.utc)
+    if checked_at > datetime.now(timezone.utc) + timedelta(seconds=60):
+        raise HTTPException(422, "checked_at is too far in the future")
+    observation_id = f"{candidate_id}:{health.probe_region}"
     with SessionLocal.begin() as db:
         row = db.get(Candidate, candidate_id)
         if row is None:
             raise HTTPException(404, "Candidate not found")
-        row.reachable = health.reachable
-        row.latency_ms = health.latency_ms if health.reachable else None
-        row.checked_at = health.checked_at.astimezone(timezone.utc)
-    return {"updated": True}
+        observation = db.get(HealthObservation, observation_id)
+        if observation is None:
+            observation = HealthObservation(id=observation_id, candidate_id=candidate_id,
+                                             probe_region=health.probe_region,
+                                             reachable=health.reachable,
+                                             latency_ms=health.latency_ms if health.reachable else None,
+                                             checked_at=checked_at)
+            db.add(observation)
+        else:
+            previous_time = observation.checked_at
+            if previous_time.tzinfo is None:
+                previous_time = previous_time.replace(tzinfo=timezone.utc)
+            if previous_time > checked_at:
+                raise HTTPException(409, "Out-of-order health result")
+            observation.reachable = health.reachable
+            observation.latency_ms = health.latency_ms if health.reachable else None
+            observation.checked_at = checked_at
+
+        cutoff = datetime.now(timezone.utc) - timedelta(seconds=settings.health_max_age_seconds)
+        observations = db.scalars(select(HealthObservation).where(
+            HealthObservation.candidate_id == candidate_id,
+            HealthObservation.checked_at >= cutoff,
+        )).all()
+        latest_by_region = {}
+        for item in observations:
+            previous = latest_by_region.get(item.probe_region)
+            if previous is None or item.checked_at >= previous.checked_at:
+                latest_by_region[item.probe_region] = item
+        healthy = [item for item in latest_by_region.values() if item.reachable and item.latency_ms is not None]
+        row.reachable = len(healthy) >= settings.minimum_healthy_regions
+        row.latency_ms = sorted(item.latency_ms for item in healthy)[len(healthy) // 2] if row.reachable else None
+        row.checked_at = min((item.checked_at for item in latest_by_region.values()), default=checked_at)
+    return {"updated": True, "healthy_regions": len(healthy),
+            "required_healthy_regions": settings.minimum_healthy_regions,
+            "catalogue_eligible": row.reachable}
 
 
 @app.get("/v1/catalogue")
