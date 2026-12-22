@@ -33,6 +33,7 @@ services:
     env_file: .env
     environment:
       MITASKA_DATABASE_URL: postgresql+psycopg://mitaska:${POSTGRES_PASSWORD}@postgres:5432/mitaska
+      MITASKA_INGEST_API: http://api:8000
     depends_on:
       postgres:
         condition: service_healthy
