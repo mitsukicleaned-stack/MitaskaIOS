@@ -3,66 +3,78 @@ package org.telegram.messenger.mitaska
 import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.telegram.messenger.NotificationCenter
 import org.telegram.messenger.UserConfig
 import org.telegram.tgnet.ConnectionsManager
-import com.mitaska.core.ProxyFailoverManager
+import com.mitaska.core.ProxyConnectionController
 
-/**
- * Watches Telegram's own connection state and requests a proxy failover only
- * after a bounded connection-to-proxy timeout. It does not switch on transient
- * network-loss notifications or while Telegram is already connected.
- */
+/** Observe native transport; repeated state notifications do not postpone a scheduled timeout. */
 class TelegramConnectionFailoverMonitor(
-    private val manager: ProxyFailoverManager,
+    private val controller: ProxyConnectionController,
     private val scope: CoroutineScope,
     private val account: Int = UserConfig.selectedAccount,
-    private val gracePeriodMs: Long = 12_000L,
-    private val onNoHealthyProxy: () -> Unit = {}
+    private val gracePeriodMs: Long = 12_000L
 ) : NotificationCenter.NotificationCenterDelegate, AutoCloseable {
-
     private val handler = Handler(Looper.getMainLooper())
-    private var closed = false
-    private val failoverRunnable = Runnable {
-        if (closed) return@Runnable
-        val currentState = ConnectionsManager.getInstance(account).connectionState
-        if (currentState == ConnectionsManager.ConnectionStateConnectingToProxy) {
-            scope.launch {
-                val next = manager.onActiveProxyFailed()
-                if (next == null) onNoHealthyProxy()
-            }
-        }
-    }
+    private var started = false
+    private var pending: Runnable? = null
+    private var pendingId: String? = null
+    private var failover: Job? = null
 
     fun start() {
-        check(Looper.myLooper() == Looper.getMainLooper()) {
-            "Monitor must be started on the main thread"
-        }
+        check(Looper.myLooper() == Looper.getMainLooper())
+        if (started) return
+        started = true
         NotificationCenter.getInstance(account)
             .addObserver(this, NotificationCenter.didUpdateConnectionState)
         evaluateConnectionState()
     }
 
     override fun didReceivedNotification(id: Int, accountId: Int, vararg args: Any?) {
-        if (closed || id != NotificationCenter.didUpdateConnectionState || accountId != account) return
+        if (id != NotificationCenter.didUpdateConnectionState || accountId != account) return
         handler.post { evaluateConnectionState() }
     }
 
+    private fun cancelTimer() {
+        pending?.let { handler.removeCallbacks(it) }
+        pending = null
+        pendingId = null
+    }
+
     private fun evaluateConnectionState() {
-        if (closed) return
-        val state = ConnectionsManager.getInstance(account).connectionState
-        if (state == ConnectionsManager.ConnectionStateConnectingToProxy) {
-            handler.removeCallbacks(failoverRunnable)
-            handler.postDelayed(failoverRunnable, gracePeriodMs)
-        } else {
-            handler.removeCallbacks(failoverRunnable)
+        if (!started) return
+        val id = controller.status.value.activeCandidateId
+        val connecting = ConnectionsManager.getInstance(account).connectionState ==
+            ConnectionsManager.ConnectionStateConnectingToProxy
+        if (!connecting || id == null) {
+            cancelTimer()
+            return
         }
+        if (pendingId == id || failover?.isActive == true) return
+        cancelTimer()
+        pendingId = id
+        pending = Runnable {
+            cancelTimer()
+            if (!started || ConnectionsManager.getInstance(account).connectionState !=
+                ConnectionsManager.ConnectionStateConnectingToProxy) return@Runnable
+            failover = scope.launch {
+                try {
+                    controller.reportFailure(id)
+                } finally {
+                    handler.post { evaluateConnectionState() }
+                }
+            }
+        }.also { handler.postDelayed(it, gracePeriodMs) }
     }
 
     override fun close() {
-        closed = true
-        handler.removeCallbacks(failoverRunnable)
+        check(Looper.myLooper() == Looper.getMainLooper())
+        if (!started) return
+        started = false
+        cancelTimer()
+        failover?.cancel()
         NotificationCenter.getInstance(account)
             .removeObserver(this, NotificationCenter.didUpdateConnectionState)
     }
