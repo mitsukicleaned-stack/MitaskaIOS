@@ -11,6 +11,7 @@ public actor MitaskaProxyCoordinator {
     private let selectionPolicy: ProxySelectionPolicy
     private let applySelection: @Sendable (ProxyEndpoint) async throws -> Void
     private var activeEndpointID: String?
+    private var failedUntil: [String: Date] = [:]
     private var monitorTask: Task<Void, Never>?
 
     public init(
@@ -27,9 +28,13 @@ public actor MitaskaProxyCoordinator {
     public func refreshAndSelect(now: Date = .now) async throws -> ProxyEndpoint {
         let catalogue = try await catalogueClient.fetch(now: now)
         let mapped = Self.map(catalogue.payload.candidates)
+        failedUntil = failedUntil.filter { $0.value > now }
+        let eligibleEndpoints = mapped.endpoints.filter { failedUntil[$0.id] == nil }
+        let eligibleIDs = Set(eligibleEndpoints.map(\.id))
+        let eligibleHealth = mapped.health.filter { eligibleIDs.contains($0.endpointID) }
         guard let selected = selectionPolicy.select(
-            from: mapped.endpoints,
-            health: mapped.health,
+            from: eligibleEndpoints,
+            health: eligibleHealth,
             currentEndpointID: activeEndpointID,
             now: now
         ) else {
@@ -75,7 +80,10 @@ public actor MitaskaProxyCoordinator {
     /// Call from Telegram's connection-state callback when the active proxy fails.
     /// Clearing the active ID forces immediate selection of the best fresh candidate.
     @discardableResult
-    public func connectionDidFail() async throws -> ProxyEndpoint {
+    public func connectionDidFail(backoff: TimeInterval = 300) async throws -> ProxyEndpoint {
+        if let failedID = activeEndpointID {
+            failedUntil[failedID] = Date.now.addingTimeInterval(max(30, backoff))
+        }
         activeEndpointID = nil
         return try await refreshAndSelect()
     }
