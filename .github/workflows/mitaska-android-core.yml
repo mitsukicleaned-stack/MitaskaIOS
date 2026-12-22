@@ -1,5 +1,9 @@
 name: Mitaska Android Core
 
+concurrency:
+  group: mitaska-android-core-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: ["feature/mitaska-proxy-engine"]
