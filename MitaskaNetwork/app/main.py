@@ -108,7 +108,7 @@ def get_signing_key() -> Ed25519PrivateKey:
 
 def require_ingest_token(authorization: str | None = Header(default=None)) -> None:
     expected = f"Bearer {settings.ingest_token}"
-    if settings.ingest_token == "CHANGE_ME" or authorization != expected:
+    if not settings.ingest_token or settings.ingest_token == "CHANGE_ME" or authorization != expected:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
 
 def require_probe_token(probe_region: str, authorization: str | None) -> None:
@@ -152,7 +152,7 @@ class CandidateInput(BaseModel):
     kind: Literal["mtproto", "socks5"]
     host: str = Field(min_length=1, max_length=253)
     port: int = Field(ge=1, le=65535)
-    secret: str | None = Field(default=None, max_length=512)
+    secret: str | None = Field(default=None, max_length=512, validate_default=True)
     username: str | None = Field(default=None, max_length=256)
     password: str | None = Field(default=None, max_length=512)
     source_id: str = Field(min_length=1, max_length=128)
@@ -232,16 +232,27 @@ def ingest_candidates(items: list[CandidateInput]):
             if item.source_id not in allowed_sources():
                 rejected += 1
                 continue
-            row = db.get(Candidate, item.id)
+            row = db.get(Candidate, item.id, with_for_update=True)
             if row is None:
                 row = Candidate(id=item.id, kind=item.kind, host=item.host, port=item.port,
                                 source_id=item.source_id)
                 db.add(row)
+            else:
+                # Health observations attest to a specific endpoint and credentials.
+                # A reused ID must never inherit observations from another endpoint.
+                existing_identity = (row.kind, row.host, row.port, decrypt(row.secret_encrypted),
+                                     decrypt(row.username_encrypted), decrypt(row.password_encrypted))
+                new_identity = (item.kind, item.host, item.port, item.secret or None,
+                                item.username or None, item.password or None)
+                if existing_identity != new_identity:
+                    raise HTTPException(409, "Existing candidate ID has different connection parameters")
             row.kind, row.host, row.port = item.kind, item.host, item.port
             row.secret_encrypted = encrypt(item.secret)
             row.username_encrypted = encrypt(item.username)
             row.password_encrypted = encrypt(item.password)
             row.source_id, row.region, row.active = item.source_id, item.region, True
+            # Flush so repeated IDs in the same batch see the already inserted row.
+            db.flush()
             accepted += 1
     return {"accepted": accepted, "rejected_unapproved_source": rejected}
 
@@ -262,6 +273,7 @@ def probe_queue(probe_region: str, limit: int = 50,
             HealthObservation.probe_region == probe_region,
         )).where(
             Candidate.active.is_(True),
+            Candidate.source_id.in_(allowed_sources()),
             (HealthObservation.checked_at.is_(None)) | (HealthObservation.checked_at < cutoff),
         ).order_by(HealthObservation.checked_at.asc().nullsfirst(), Candidate.id).limit(limit)).all()
         candidates = [{
@@ -326,6 +338,7 @@ def catalogue(region: str | None = None):
     with SessionLocal() as db:
         query = select(Candidate).where(
             Candidate.active.is_(True),
+            Candidate.source_id.in_(allowed_sources()),
             Candidate.reachable.is_(True),
             Candidate.checked_at.is_not(None),
             Candidate.checked_at >= cutoff,
