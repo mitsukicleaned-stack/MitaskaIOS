@@ -50,7 +50,7 @@ def expire_stale_job() -> None:
 def main() -> None:
     scheduler = BlockingScheduler(timezone="UTC")
     scheduler.add_job(collect_job, IntervalTrigger(minutes=5), id="proxy-discovery",
-                      max_instances=1, coalesce=True, next_run_time=None)
+                      max_instances=1, coalesce=True)
     scheduler.add_job(expire_stale_job, IntervalTrigger(minutes=2), id="expire-stale",
                       max_instances=1, coalesce=True, next_run_time=None)
     scheduler.start()
