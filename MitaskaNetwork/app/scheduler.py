@@ -54,7 +54,7 @@ def should_purge_candidate(observations, now, fresh_cutoff, allowed_regions, min
         checked = observation.checked_at
         if checked.tzinfo is None:
             checked = checked.replace(tzinfo=now.tzinfo)
-        if checked_cutoff := (fresh_cutoff <= checked <= now):
+        if fresh_cutoff <= checked <= now:
             previous = latest.get(observation.probe_region)
             if previous is None or checked > previous[0]:
                 latest[observation.probe_region] = (checked, observation)
