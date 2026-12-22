@@ -5,6 +5,7 @@ import android.os.Looper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 import org.telegram.messenger.NotificationCenter
 import org.telegram.messenger.UserConfig
 import org.telegram.tgnet.ConnectionsManager
@@ -22,6 +23,7 @@ class TelegramConnectionFailoverMonitor(
     private var pending: Runnable? = null
     private var pendingId: String? = null
     private var failover: Job? = null
+    private var statusObserver: Job? = null
 
     fun start() {
         check(Looper.myLooper() == Looper.getMainLooper())
@@ -29,6 +31,7 @@ class TelegramConnectionFailoverMonitor(
         started = true
         NotificationCenter.getInstance(account)
             .addObserver(this, NotificationCenter.didUpdateConnectionState)
+        statusObserver = scope.launch { controller.status.collect { evaluateConnectionState() } }
         evaluateConnectionState()
     }
 
@@ -75,6 +78,8 @@ class TelegramConnectionFailoverMonitor(
         started = false
         cancelTimer()
         failover?.cancel()
+        statusObserver?.cancel()
+        statusObserver = null
         NotificationCenter.getInstance(account)
             .removeObserver(this, NotificationCenter.didUpdateConnectionState)
     }
