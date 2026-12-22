@@ -9,7 +9,7 @@ import FoundationNetworking
 #endif
 
 public struct SignedProxyCatalogue: Decodable, Sendable {
-    public struct Payload: Decodable, Sendable {
+    public struct Payload: Codable, Sendable {
         public let schema: Int
         public let generatedAt: String
         public let maxAgeSeconds: Int
@@ -23,7 +23,7 @@ public struct SignedProxyCatalogue: Decodable, Sendable {
         }
     }
 
-    public struct Candidate: Decodable, Sendable {
+    public struct Candidate: Codable, Sendable {
         public let id: String
         public let kind: String
         public let host: String
@@ -92,8 +92,13 @@ public struct ProxyCatalogueClient: Sendable {
         guard catalogue.algorithm == "Ed25519" else {
             throw ProxyCatalogueError.unsupportedAlgorithm
         }
-        guard let key = Curve25519.Signing.PublicKey(rawRepresentation: pinnedPublicKey),
-              let signature = Data(base64Encoded: catalogue.signature) else {
+        let key: Curve25519.Signing.PublicKey
+        do {
+            key = try Curve25519.Signing.PublicKey(rawRepresentation: pinnedPublicKey)
+        } catch {
+            throw ProxyCatalogueError.invalidKey
+        }
+        guard let signature = Data(base64Encoded: catalogue.signature) else {
             throw ProxyCatalogueError.invalidKey
         }
         let expectedKeyID = SHA256.hash(data: pinnedPublicKey)
