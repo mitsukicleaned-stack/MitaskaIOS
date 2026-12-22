@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi import Depends, FastAPI, Header, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy import Boolean, DateTime, Integer, String, Text, create_engine, select
+from sqlalchemy import and_, Boolean, DateTime, Integer, String, Text, create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 
@@ -257,10 +257,13 @@ def probe_queue(probe_region: str, limit: int = 50,
         raise HTTPException(422, "limit must be between 1 and 100")
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=settings.health_max_age_seconds)
     with SessionLocal() as db:
-        rows = db.scalars(select(Candidate).where(
+        rows = db.scalars(select(Candidate).outerjoin(HealthObservation, and_(
+            HealthObservation.candidate_id == Candidate.id,
+            HealthObservation.probe_region == probe_region,
+        )).where(
             Candidate.active.is_(True),
-            (Candidate.checked_at.is_(None)) | (Candidate.checked_at < cutoff),
-        ).order_by(Candidate.checked_at.asc().nullsfirst()).limit(limit)).all()
+            (HealthObservation.checked_at.is_(None)) | (HealthObservation.checked_at < cutoff),
+        ).order_by(HealthObservation.checked_at.asc().nullsfirst(), Candidate.id).limit(limit)).all()
         candidates = [{
             "id": row.id, "kind": row.kind, "host": row.host, "port": row.port,
             "secret": decrypt(row.secret_encrypted),
@@ -283,7 +286,7 @@ def update_health(candidate_id: str, health: HealthInput,
         raise HTTPException(422, "checked_at is too far in the future")
     observation_id = f"{candidate_id}:{health.probe_region}"
     with SessionLocal.begin() as db:
-        row = db.get(Candidate, candidate_id)
+        row = db.get(Candidate, candidate_id, with_for_update=True)
         if row is None:
             raise HTTPException(404, "Candidate not found")
         observation = db.get(HealthObservation, observation_id)
@@ -319,7 +322,7 @@ def update_health(candidate_id: str, health: HealthInput,
 
 @app.get("/v1/catalogue")
 def catalogue(region: str | None = None):
-    cutoff = datetime.now(timezone.utc) - timedelta(seconds=settings.catalogue_max_age_seconds)
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=min(settings.catalogue_max_age_seconds, settings.health_max_age_seconds))
     with SessionLocal() as db:
         query = select(Candidate).where(
             Candidate.active.is_(True),
