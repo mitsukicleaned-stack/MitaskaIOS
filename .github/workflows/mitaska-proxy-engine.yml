@@ -6,13 +6,13 @@ on:
     paths:
       - "MitaskaProxyEngine/**"
       - "MitaskaNetwork/**"
-      - "MitaskaNetwork/**"
       - "submodules/TelegramCore/Sources/Settings/MitaskaProxyCandidate.swift"
       - "submodules/TelegramCore/Tests/MitaskaProxyCandidateTests.swift"
       - ".github/workflows/mitaska-proxy-engine.yml"
   pull_request:
     paths:
       - "MitaskaProxyEngine/**"
+      - "MitaskaNetwork/**"
       - "submodules/TelegramCore/Sources/Settings/MitaskaProxyCandidate.swift"
       - "submodules/TelegramCore/Tests/MitaskaProxyCandidateTests.swift"
       - ".github/workflows/mitaska-proxy-engine.yml"
