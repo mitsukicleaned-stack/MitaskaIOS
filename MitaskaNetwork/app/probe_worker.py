@@ -41,7 +41,7 @@ def run_checker(command: list[str], candidate: dict) -> dict:
 
 def main() -> None:
     api = os.environ["MITASKA_INGEST_API"].rstrip("/")
-    token = os.environ["MITASKA_INGEST_TOKEN"]
+    token = os.environ["MITASKA_PROBE_TOKEN"]
     region = os.environ["MITASKA_PROBE_REGION"]
     command = shlex.split(os.environ["MITASKA_TELEGRAM_PROBE_COMMAND"])
     if not command:
