@@ -1,8 +1,11 @@
 import unittest
+import asyncio
+from unittest.mock import AsyncMock, patch
 
 from telethon import connection
 
-from app.telegram_checker import client_options
+from app.telegram_checker import check, client_options
+from app.network_safety import UnsafeEndpoint
 
 
 class TelegramCheckerTests(unittest.TestCase):
@@ -32,6 +35,26 @@ class TelegramCheckerTests(unittest.TestCase):
         self.assertEqual(options["proxy"]["proxy_type"], "socks5")
         self.assertTrue(options["proxy"]["rdns"])
         self.assertEqual(options["proxy"]["username"], "user")
+
+    @patch("app.telegram_checker.TelegramClient")
+    @patch("app.telegram_checker.resolve_public_proxy", return_value="8.8.8.8")
+    def test_client_receives_pinned_address(self, resolve, constructor):
+        client = constructor.return_value
+        client.connect = AsyncMock()
+        client.disconnect = AsyncMock()
+        client.side_effect = AsyncMock()
+        result = asyncio.run(check({"kind": "socks5", "host": "proxy.example", "port": 1080},
+                                   12345, "a" * 32))
+        self.assertEqual(constructor.call_args.kwargs["proxy"]["addr"], "8.8.8.8")
+        self.assertTrue(result["reachable"])
+
+    @patch("app.telegram_checker.TelegramClient")
+    @patch("app.telegram_checker.resolve_public_proxy", side_effect=UnsafeEndpoint("unsafe"))
+    def test_unsafe_dns_never_constructs_client(self, resolve, constructor):
+        result = asyncio.run(check({"kind": "socks5", "host": "proxy.example", "port": 1080},
+                                   12345, "a" * 32))
+        self.assertIsNone(result)
+        constructor.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -36,6 +36,10 @@ class CollectorTests(unittest.TestCase):
         )
         self.assertEqual(parse_proxy_links(text, "feed-a"), [])
 
+    def test_private_proxy_literal_is_not_ingested(self):
+        text = "tg://socks?server=127.0.0.1&port=1080"
+        self.assertEqual(parse_proxy_links(text, "feed-a"), [])
+
     @patch("app.collector._public_host", return_value=True)
     def test_requires_https_and_exact_or_subdomain_allowlist(self, _):
         self.assertTrue(_approved_url("https://feeds.example.org/list.txt", {"example.org"}))

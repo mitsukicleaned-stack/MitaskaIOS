@@ -11,10 +11,12 @@ from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi import Depends, FastAPI, Header, HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import and_, Boolean, DateTime, Integer, String, Text, create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+
+from app.network_safety import normalize_proxy_host
 
 
 class Settings(BaseSettings):
@@ -161,17 +163,18 @@ class CandidateInput(BaseModel):
     @field_validator("host")
     @classmethod
     def validate_host(cls, value: str) -> str:
-        value = value.strip().lower().rstrip(".")
-        if not value or any(ch in value for ch in "/@?# ") or "://" in value:
-            raise ValueError("host must be a hostname or IP address, not a URL")
-        return value
+        return normalize_proxy_host(value)
 
-    @field_validator("secret")
-    @classmethod
-    def require_mtproto_secret(cls, value: str | None, info):
-        if info.data.get("kind") == "mtproto" and not value:
-            raise ValueError("MTProto candidates require a secret")
-        return value
+    @model_validator(mode="after")
+    def validate_credentials(self):
+        if self.kind == "mtproto":
+            if not self.secret or not self.secret.strip():
+                raise ValueError("MTProto candidates require a secret")
+            if self.username is not None or self.password is not None:
+                raise ValueError("MTProto candidates must not have SOCKS credentials")
+        elif self.secret is not None:
+            raise ValueError("SOCKS candidates must not have an MTProto secret")
+        return self
 
 
 class HealthInput(BaseModel):

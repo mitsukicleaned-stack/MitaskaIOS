@@ -14,26 +14,33 @@ from datetime import datetime, timezone
 
 import httpx
 
+from app.network_safety import resolve_public_proxy
 
-def run_checker(command: list[str], candidate: dict) -> dict:
+
+def run_checker(command: list[str], candidate: dict) -> dict | None:
+    try:
+        pinned = dict(candidate)
+        pinned["host"] = resolve_public_proxy(candidate["host"], candidate["port"])
+    except (ValueError, KeyError, TypeError, OSError):
+        return None
     completed = subprocess.run(
-        command, input=json.dumps(candidate), text=True,
+        command, input=json.dumps(pinned), text=True,
         capture_output=True, timeout=20, check=False,
     )
     if completed.returncode != 0:
-        return {"reachable": False, "latency_ms": None}
+        return None
     try:
         result = json.loads(completed.stdout)
     except json.JSONDecodeError:
-        return {"reachable": False, "latency_ms": None}
+        return None
     if not isinstance(result, dict) or not isinstance(result.get("reachable"), bool):
-        return {"reachable": False, "latency_ms": None}
+        return None
     latency = result.get("latency_ms")
-    if latency is not None and (not isinstance(latency, int) or latency < 0 or latency > 120000):
-        return {"reachable": False, "latency_ms": None}
+    if latency is not None and (type(latency) is not int or latency < 0 or latency > 120000):
+        return None
     if result["reachable"] and latency is None:
-        return {"reachable": False, "latency_ms": None}
-    return {"reachable": result["reachable"], "latency_ms": latency}
+        return None
+    return {"reachable": result["reachable"], "latency_ms": latency if result["reachable"] else None}
 
 
 async def main() -> None:
@@ -56,12 +63,14 @@ async def main() -> None:
         candidates = response.json().get("candidates", [])
         semaphore = asyncio.Semaphore(3)
 
-        async def process(candidate: dict) -> None:
+        async def process(candidate: dict) -> bool:
             async with semaphore:
                 try:
                     result = await asyncio.to_thread(run_checker, command, candidate)
                 except (subprocess.TimeoutExpired, OSError):
-                    result = {"reachable": False, "latency_ms": None}
+                    result = None
+                if result is None:
+                    return False
                 report = {
                     "probe_region": region,
                     "reachable": result["reachable"],
@@ -74,10 +83,12 @@ async def main() -> None:
                     json=report,
                 )
                 health.raise_for_status()
+                return True
 
-        await asyncio.gather(*(process(candidate) for candidate in candidates))
+        outcomes = await asyncio.gather(*(process(candidate) for candidate in candidates))
     # Never log candidate details, hostnames, credentials or proxy secrets.
-    print(json.dumps({"region": region, "checked": len(candidates)}))
+    checked = sum(outcomes)
+    print(json.dumps({"region": region, "checked": checked, "inconclusive": len(candidates) - checked}))
 
 
 if __name__ == "__main__":

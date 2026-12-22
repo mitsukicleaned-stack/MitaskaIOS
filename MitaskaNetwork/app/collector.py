@@ -13,6 +13,8 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
+from app.network_safety import normalize_proxy_host, UnsafeEndpoint
+
 MAX_FEED_BYTES = 2_000_000
 USER_AGENT = "MitaskaProxyCollector/0.1 (+https://github.com/mitsukicleaned-stack/MitaskaIOS)"
 
@@ -56,7 +58,11 @@ def parse_proxy_links(text: str, source_id: str) -> list[dict]:
                 port = int(query.get("port", ["0"])[0])
             except ValueError:
                 continue
-            if not server or not (1 <= port <= 65535) or any(ch in server for ch in "/@?# "):
+            if not 1 <= port <= 65535:
+                continue
+            try:
+                server = normalize_proxy_host(server)
+            except UnsafeEndpoint:
                 continue
             if scheme == "proxy":
                 secret = query.get("secret", [None])[0]

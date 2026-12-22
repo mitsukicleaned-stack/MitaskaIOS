@@ -15,6 +15,8 @@ import time
 from telethon import TelegramClient, connection, functions
 from telethon.sessions import MemorySession
 
+from app.network_safety import resolve_public_proxy
+
 
 def client_options(candidate: dict, api_id: int, api_hash: str) -> dict:
     kind = candidate.get("kind")
@@ -57,8 +59,17 @@ def client_options(candidate: dict, api_id: int, api_hash: str) -> dict:
     return options
 
 
-async def check(candidate: dict, api_id: int, api_hash: str) -> dict:
-    client = TelegramClient(**client_options(candidate, api_id, api_hash))
+async def check(candidate: dict, api_id: int, api_hash: str) -> dict | None:
+    # Never let a second DNS lookup substitute a private address after validation.
+    # Invalid endpoints/DNS outages are inconclusive and must not trigger deletion.
+    try:
+        pinned = dict(candidate)
+        pinned["host"] = await asyncio.to_thread(
+            resolve_public_proxy, candidate["host"], candidate["port"]
+        )
+        client = TelegramClient(**client_options(pinned, api_id, api_hash))
+    except (ValueError, KeyError, TypeError, OSError):
+        return None
     started = time.monotonic()
     try:
         await asyncio.wait_for(client.connect(), timeout=12)
@@ -66,8 +77,13 @@ async def check(candidate: dict, api_id: int, api_hash: str) -> dict:
         await asyncio.wait_for(client(functions.help.GetConfigRequest()), timeout=12)
         elapsed = int((time.monotonic() - started) * 1000)
         return {"reachable": True, "latency_ms": elapsed}
-    except Exception:
+    except ConnectionRefusedError:
+        # An explicit refusal from the pinned endpoint is a negative observation.
         return {"reachable": False, "latency_ms": None}
+    except Exception:
+        # Timeout, credential, protocol/library, or worker-network failures are
+        # not sufficient evidence of a dead proxy.
+        return None
     finally:
         try:
             await client.disconnect()
@@ -79,12 +95,17 @@ def main() -> None:
     try:
         api_id = int(os.environ["TELEGRAM_API_ID"])
         api_hash = os.environ["TELEGRAM_API_HASH"]
+        if api_id <= 0 or len(api_hash) != 32 or not all(c in "0123456789abcdefABCDEF" for c in api_hash):
+            raise ValueError("Telegram application credentials are invalid")
         candidate = json.load(sys.stdin)
         if not isinstance(candidate, dict):
             raise ValueError("Candidate must be a JSON object")
         result = asyncio.run(check(candidate, api_id, api_hash))
     except Exception:
-        result = {"reachable": False, "latency_ms": None}
+        result = None
+    if result is None:
+        # Nonzero exit means an inconclusive/operational error, not "proxy dead".
+        raise SystemExit(2)
     sys.stdout.write(json.dumps(result, separators=(",", ":")))
 
 
