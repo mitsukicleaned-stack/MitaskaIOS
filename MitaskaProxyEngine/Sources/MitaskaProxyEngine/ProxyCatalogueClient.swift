@@ -96,6 +96,11 @@ public struct ProxyCatalogueClient: Sendable {
               let signature = Data(base64Encoded: catalogue.signature) else {
             throw ProxyCatalogueError.invalidKey
         }
+        let expectedKeyID = SHA256.hash(data: pinnedPublicKey)
+            .prefix(8).map { String(format: "%02x", $0) }.joined()
+        guard catalogue.keyID == expectedKeyID else {
+            throw ProxyCatalogueError.invalidKey
+        }
 
         let canonical = try Self.canonicalPayload(catalogue.payload)
         guard key.isValidSignature(signature, for: canonical) else {
