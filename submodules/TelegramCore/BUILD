@@ -55,6 +55,7 @@ swift_library(
     ],
     deps = [
         ":TelegramCore",
+        "//MitaskaProxyEngine:MitaskaProxyEngine",
         # The Lean model server (SyncCore/Model/), for ServerModelDifferentialTests.
         "//submodules/TelegramCore/SyncCore:LeanSyncCoreC",
         "//submodules/TelegramCore/SyncCore:LeanSyncModelC",
