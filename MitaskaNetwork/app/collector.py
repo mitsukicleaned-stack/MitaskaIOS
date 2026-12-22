@@ -44,27 +44,41 @@ def _approved_url(raw: str, allowed_domains: set[str]) -> bool:
 
 
 def parse_proxy_links(text: str, source_id: str) -> list[dict]:
-    """Parse Telegram deep links from a feed. Ignore all unrelated text."""
+    """Parse Telegram MTProto/SOCKS deep links from an explicitly approved feed."""
+    import hashlib
     results: dict[str, dict] = {}
-    for match in re.findall(r"tg://proxy\?[^\s\"'<>]+", text):
-        parsed = urlparse(match)
-        query = parse_qs(parsed.query)
-        server = query.get("server", [""])[0].strip()
-        try:
-            port = int(query.get("port", ["0"])[0])
-        except ValueError:
-            continue
-        secret = query.get("secret", [None])[0]
-        if not server or not (1 <= port <= 65535) or not secret:
-            continue
-        if any(ch in server for ch in "/@?# "):
-            continue
-        import hashlib
-        identifier = hashlib.sha256(f"mtproto|{server.lower()}|{port}|{secret}".encode()).hexdigest()
-        results[identifier] = {
-            "id": identifier, "kind": "mtproto", "host": server, "port": port,
-            "secret": secret, "source_id": source_id,
-        }
+    for scheme in ("proxy", "socks"):
+        for match in re.findall(rf"tg://{scheme}\\?[^\\s\\"'<>]+", text):
+            parsed = urlparse(match)
+            query = parse_qs(parsed.query)
+            server = query.get("server", [""])[0].strip()
+            try:
+                port = int(query.get("port", ["0"])[0])
+            except ValueError:
+                continue
+            if not server or not (1 <= port <= 65535) or any(ch in server for ch in "/@?# "):
+                continue
+            if scheme == "proxy":
+                secret = query.get("secret", [None])[0]
+                if not secret:
+                    continue
+                kind = "mtproto"
+                identity = f"mtproto|{server.lower()}|{port}|{secret}"
+                candidate = {
+                    "id": hashlib.sha256(identity.encode()).hexdigest(),
+                    "kind": kind, "host": server, "port": port,
+                    "secret": secret, "source_id": source_id,
+                }
+            else:
+                username = query.get("user", [None])[0]
+                password = query.get("pass", [None])[0]
+                identity = f"socks5|{server.lower()}|{port}|{username or ''}|{password or ''}"
+                candidate = {
+                    "id": hashlib.sha256(identity.encode()).hexdigest(),
+                    "kind": "socks5", "host": server, "port": port,
+                    "username": username, "password": password, "source_id": source_id,
+                }
+            results[candidate["id"]] = candidate
     return list(results.values())
 
 
