@@ -1,5 +1,9 @@
 name: Mitaska Proxy Engine
 
+concurrency:
+  group: mitaska-proxy-engine-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: [ "feature/mitaska-proxy-engine" ]
