@@ -4,7 +4,9 @@ on:
     branches: ["feature/mitaska-proxy-engine"]
     paths:
       - ".github/workflows/mitaska-phone-preview.yml"
-      - "MitaskaAndroid/telegram-integration/configure_phone_build.py"
+      - "MitaskaAndroid/telegram-integration/**"
+      - "MitaskaAndroid/core/**"
+      - "MitaskaAndroid/test-stand/app/src/main/java/com/mitaska/teststand/MainActivity.kt"
   workflow_dispatch:
 
 permissions:
@@ -80,6 +82,7 @@ jobs:
           "$tools/apksigner" verify --verbose phone-artifact/Mitaska-Preview-arm64-debug.apk
           "$tools/aapt" dump badging phone-artifact/Mitaska-Preview-arm64-debug.apk > phone-artifact/badging.txt
           grep -F "package: name='com.mitaska.client.web'" phone-artifact/badging.txt
+          grep -F "launchable-activity: name='org.telegram.messenger.mitaska.MitaskaPhoneEntry'" phone-artifact/badging.txt
           "$tools/aapt" dump permissions phone-artifact/Mitaska-Preview-arm64-debug.apk > phone-artifact/permissions.txt
           if grep -F 'android.permission.INTERNET' phone-artifact/permissions.txt; then
             echo "Unexpected INTERNET permission in preview" >&2; exit 1
