@@ -48,7 +48,7 @@ def parse_proxy_links(text: str, source_id: str) -> list[dict]:
     import hashlib
     results: dict[str, dict] = {}
     for scheme in ("proxy", "socks"):
-        for match in re.findall(rf"tg://{scheme}\?[^\s\"'<>]+", text):
+        for match in re.findall(rf"(?:tg://|https://t\.me/){scheme}\?[^\s\"'<>]+", text):
             parsed = urlparse(match)
             query = parse_qs(parsed.query)
             server = query.get("server", [""])[0].strip()
