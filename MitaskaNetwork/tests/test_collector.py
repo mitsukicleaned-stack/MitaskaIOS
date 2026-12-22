@@ -15,6 +15,12 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(result[0]["kind"], "mtproto")
         self.assertEqual(result[0]["port"], 443)
 
+    def test_parses_https_tme_mtproto_links(self):
+        text = "https://t.me/proxy?server=proxy.example&port=443&secret=abcdef"
+        result = parse_proxy_links(text, "feed-a")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["kind"], "mtproto")
+
     def test_parses_socks5_deep_links(self):
         text = "tg://socks?server=socks.example&port=1080&user=demo&pass=secret"
         result = parse_proxy_links(text, "feed-a")
