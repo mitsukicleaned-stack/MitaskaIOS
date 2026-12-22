@@ -341,7 +341,7 @@ def catalogue(region: str | None = None):
                 source_id=row.source_id, region=row.region,
                 latency_ms=row.latency_ms,
                 checked_at=row.checked_at.isoformat(),
-            ).model_dump())
+            ).model_dump(exclude_none=True))
     payload = {"schema": 1, "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
                "max_age_seconds": settings.catalogue_max_age_seconds, "candidates": entries}
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
