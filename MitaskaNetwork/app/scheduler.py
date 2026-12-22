@@ -47,29 +47,42 @@ def expire_stale_job() -> None:
     logger.info("stale candidate expiry completed: count=%s", len(stale))
 
 
+def should_purge_candidate(observations, now, fresh_cutoff, allowed_regions, minimum_regions):
+    """Only purge when fresh regional results agree that the candidate is dead."""
+    latest = {}
+    for observation in observations:
+        checked = observation.checked_at
+        if checked.tzinfo is None:
+            checked = checked.replace(tzinfo=now.tzinfo)
+        if checked_cutoff := (fresh_cutoff <= checked <= now):
+            previous = latest.get(observation.probe_region)
+            if previous is None or checked > previous[0]:
+                latest[observation.probe_region] = (checked, observation)
+    current = [item for region, (_, item) in latest.items() if region in allowed_regions]
+    if any(item.reachable for item in current):
+        return False
+    failed = {item.probe_region for item in current if not item.reachable}
+    return len(failed) >= minimum_regions
+
+
 def purge_dead_job() -> None:
-    """Remove old, repeatedly observed dead candidates and their health records."""
+    """Delete 24h-old candidates only after fresh multi-region failure quorum."""
     from datetime import datetime, timedelta, timezone
     from app.main import settings
     now = datetime.now(timezone.utc)
-    cutoff = now - timedelta(hours=24)
-    fresh = now - timedelta(seconds=settings.health_max_age_seconds)
+    candidate_cutoff = now - timedelta(hours=24)
+    fresh_cutoff = now - timedelta(seconds=settings.health_max_age_seconds)
     allowed = {r.strip() for r in settings.allowed_probe_regions.split(",") if r.strip()}
     removed = 0
     with SessionLocal.begin() as db:
         rows = db.scalars(select(Candidate).where(
-            Candidate.created_at <= cutoff, Candidate.reachable.is_(False)
+            Candidate.created_at <= candidate_cutoff, Candidate.reachable.is_(False)
         ).with_for_update()).all()
         for row in rows:
             observations = db.scalars(select(HealthObservation).where(
                 HealthObservation.candidate_id == row.id)).all()
-            if any(o.reachable for o in observations):
-                continue
-            failed = {o.probe_region for o in observations
-                      if o.probe_region in allowed and not o.reachable
-                      and fresh <= (o.checked_at if o.checked_at.tzinfo else
-                                    o.checked_at.replace(tzinfo=timezone.utc)) <= now}
-            if len(failed) < settings.minimum_healthy_regions:
+            if not should_purge_candidate(observations, now, fresh_cutoff, allowed,
+                                          settings.minimum_healthy_regions):
                 continue
             db.execute(delete(HealthObservation).where(HealthObservation.candidate_id == row.id))
             db.delete(row)
