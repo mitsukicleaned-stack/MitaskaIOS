@@ -46,6 +46,7 @@ class TelegramAndroidProxyApplier : TelegramProxyApplier {
             .putString("proxy_pass", candidate.password.orEmpty())
             .putString("proxy_secret", candidate.secret.orEmpty())
             .putInt("proxy_port", candidate.port)
+            .putInt("proxy_type", ProxySettings.typeToInt(type))
             .putBoolean("proxy_enabled", true)
             .apply()
 
