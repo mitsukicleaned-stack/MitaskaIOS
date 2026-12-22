@@ -1,5 +1,7 @@
 import Foundation
 import MitaskaProxyEngine
+import Postbox
+import SwiftSignalKit
 
 /// A validated candidate received from Mitaska's signed proxy catalogue.
 /// This type deliberately maps into Telegram's existing proxy settings model;
