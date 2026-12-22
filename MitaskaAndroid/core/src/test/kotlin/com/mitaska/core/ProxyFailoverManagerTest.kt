@@ -33,8 +33,20 @@ class ProxyFailoverManagerTest {
             1, "2026-12-22T00:00:00Z", 300,
             listOf(candidate("active", 100), candidate("slightly-faster", 50))
         ))
-        manager.connectBest()
+        manager.restoreActive("active")
         assertNull(manager.considerFasterProxy())
+        assertEquals("active", manager.state().activeCandidateId)
+    }
+
+    @Test
+    fun clearsActiveProxyWhenNoFallbackIsAvailable() = runBlocking {
+        val manager = ProxyFailoverManager(TelegramProxyApplier { })
+        manager.updateCatalogue(CataloguePayload(
+            1, "2026-12-22T00:00:00Z", 300, listOf(candidate("only", 30))
+        ))
+        manager.connectBest()
+        assertNull(manager.onActiveProxyFailed())
+        assertNull(manager.state().activeCandidateId)
     }
 
     @Test
