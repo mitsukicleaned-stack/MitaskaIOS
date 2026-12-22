@@ -34,7 +34,12 @@ class ProxyCatalogueRepository(
             .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IllegalStateException("Catalogue HTTP ${response.code}")
-            val body = response.body?.string() ?: throw IllegalStateException("Empty catalogue response")
+            val responseBody = response.body ?: throw IllegalStateException("Empty catalogue response")
+            val limit = 1_048_576L
+            if (responseBody.contentLength() > limit) throw IllegalStateException("Catalogue too large")
+            val source = responseBody.source()
+            if (source.request(limit + 1)) throw IllegalStateException("Catalogue too large")
+            val body = source.readUtf8()
             val envelope = json.decodeFromString<CatalogueEnvelope>(body)
             verifier.verify(envelope)
         }
