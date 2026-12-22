@@ -91,19 +91,19 @@ public extension ProxySettings {
 
 private extension Data {
     init?(hexOrBase64 value: String) {
-        if let decoded = Data(base64Encoded: value) {
-            self = decoded
+        if value.count.isMultiple(of: 2), value.allSatisfy({ $0.isHexDigit }) {
+            var bytes: [UInt8] = []
+            var index = value.startIndex
+            while index < value.endIndex {
+                let next = value.index(index, offsetBy: 2)
+                guard let byte = UInt8(value[index..<next], radix: 16) else { return nil }
+                bytes.append(byte)
+                index = next
+            }
+            self = Data(bytes)
             return
         }
-        guard value.count.isMultiple(of: 2) else { return nil }
-        var bytes: [UInt8] = []
-        var index = value.startIndex
-        while index < value.endIndex {
-            let next = value.index(index, offsetBy: 2)
-            guard let byte = UInt8(value[index..<next], radix: 16) else { return nil }
-            bytes.append(byte)
-            index = next
-        }
-        self = Data(bytes)
+        guard let decoded = Data(base64Encoded: value) else { return nil }
+        self = decoded
     }
 }
