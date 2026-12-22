@@ -32,6 +32,8 @@ MITASKA_TELEGRAM_PROBE_COMMAND='/opt/mitaska/bin/telegram-probe' \
 python -m app.probe_worker
 ```
 
-The checker is a separately reviewed executable. It receives one JSON candidate on stdin (including proxy secret/credentials) and must return exactly a JSON object like `{"reachable":true,"latency_ms":84}` on stdout after completing a real Telegram protocol connectivity check through that proxy. Return non-zero or `{"reachable":false,"latency_ms":null}` on failure. It must not log input, secrets, account data, or message content. The worker uses no shell and applies a 20-second process timeout.
+The included `app.telegram_checker` is the default checker. It uses Telethon with Telegram's official unauthenticated `help.getConfig` method to verify the MTProto path without logging into a user account or storing a user session. Configure `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` on each trusted regional worker as secrets. The API hash must never be committed to Git or included in app builds.
 
-Schedule the worker every 1–2 minutes on each regional node. The API requires a quorum of at least two distinct approved regions before publishing a proxy. A generic TCP port-open check is not an acceptable implementation of the checker.
+The checker receives one JSON candidate on stdin (including proxy secret/credentials) and returns exactly `{"reachable":true,"latency_ms":84}` on stdout after a successful Telegram protocol request. It emits only the boolean and elapsed milliseconds. It does not log input, secrets, account data, or message content. The worker uses no shell and applies a 20-second process timeout.
+
+Schedule `python -m app.probe_worker` every 1–2 minutes on each regional node. Each node must be deployed in a genuinely separate region/network. The API requires a quorum of at least two distinct approved regions before publishing a proxy. A generic TCP port-open check is not an acceptable substitute.
