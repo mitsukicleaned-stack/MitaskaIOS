@@ -1,4 +1,5 @@
 import Foundation
+import MitaskaProxyEngine
 
 /// A validated candidate received from Mitaska's signed proxy catalogue.
 /// This type deliberately maps into Telegram's existing proxy settings model;
@@ -44,6 +45,23 @@ public struct MitaskaProxyCandidate: Equatable {
 
     /// Converts a catalogue entry into Telegram's first-party networking model.
     /// Secrets are kept in memory only; callers must not log or expose this value.
+    public init?(endpoint: ProxyEndpoint, catalogueRevision: String) {
+        let proxyKind: Kind
+        switch endpoint.kind {
+        case .mtproto:
+            guard let secret = endpoint.secret, let data = Data(hexOrBase64: secret) else { return nil }
+            proxyKind = .mtproto(secret: data)
+        case .socks5:
+            proxyKind = .socks5(username: endpoint.username, password: endpoint.password)
+        }
+        guard let candidate = MitaskaProxyCandidate(
+            id: endpoint.id, host: endpoint.host, port: Int32(endpoint.port),
+            kind: proxyKind, sourceID: endpoint.sourceID,
+            catalogueRevision: catalogueRevision, checkedAt: endpoint.discoveredAt
+        ) else { return nil }
+        self = candidate
+    }
+
     public var telegramProxySettings: ProxyServerSettings {
         let connection: ProxyServerConnection
         switch kind {
@@ -68,5 +86,24 @@ public extension ProxySettings {
         updated.activeServer = server
         updated.enabled = true
         return updated
+    }
+}
+
+private extension Data {
+    init?(hexOrBase64 value: String) {
+        if let decoded = Data(base64Encoded: value) {
+            self = decoded
+            return
+        }
+        guard value.count.isMultiple(of: 2) else { return nil }
+        var bytes: [UInt8] = []
+        var index = value.startIndex
+        while index < value.endIndex {
+            let next = value.index(index, offsetBy: 2)
+            guard let byte = UInt8(value[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        self = Data(bytes)
     }
 }
