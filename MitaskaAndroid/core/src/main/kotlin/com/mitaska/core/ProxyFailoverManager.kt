@@ -31,7 +31,7 @@ class ProxyFailoverManager(
     fun state(): ProxyState = state.get()
 
     fun updateCatalogue(payload: CataloguePayload) {
-        candidates.set(payload.candidates.sortedBy { it.latencyMs })
+        candidates.set(payload.candidates.sortedWith(compareBy<ProxyCandidate> { it.latencyMs }.thenBy { it.id }))
         state.updateAndGet {
             it.copy(catalogueUpdatedAtEpochSeconds = nowMillis() / 1000)
         }
@@ -40,6 +40,18 @@ class ProxyFailoverManager(
     /** Restores the proxy currently active in Telegram when the manager starts. */
     fun restoreActive(candidateId: String?) {
         state.updateAndGet { it.copy(activeCandidateId = candidateId, lastSwitchReason = "restored") }
+    }
+
+    /** Explicit user selection; never silently override it in the coordinator. */
+    suspend fun selectManual(candidateId: String): ProxyCandidate? {
+        val candidate = candidates.get().firstOrNull { it.id == candidateId } ?: return null
+        applier.apply(candidate)
+        state.updateAndGet { it.copy(activeCandidateId = candidate.id, lastSwitchReason = "manual-selection") }
+        return candidate
+    }
+
+    fun clearCatalogue() {
+        candidates.set(emptyList())
     }
 
     suspend fun connectBest(): ProxyCandidate? {
