@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import logging
 import os
-import time
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.interval import IntervalTrigger
@@ -52,7 +51,7 @@ def main() -> None:
     scheduler.add_job(collect_job, IntervalTrigger(minutes=5), id="proxy-discovery",
                       max_instances=1, coalesce=True)
     scheduler.add_job(expire_stale_job, IntervalTrigger(minutes=2), id="expire-stale",
-                      max_instances=1, coalesce=True, next_run_time=None)
+                      max_instances=1, coalesce=True)
     scheduler.start()
 
 
