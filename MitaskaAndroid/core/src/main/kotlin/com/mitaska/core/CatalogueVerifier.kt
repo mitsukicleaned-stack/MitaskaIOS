@@ -87,7 +87,7 @@ class CatalogueVerifier(
     }
 
     private fun canonicalPayload(payload: CataloguePayload): String {
-        val json = Json { encodeDefaults = true; explicitNulls = true }
+        val json = Json { encodeDefaults = false; explicitNulls = false }
         val element = json.encodeToJsonElement(CataloguePayload.serializer(), payload)
         return canonicalize(element)
     }
