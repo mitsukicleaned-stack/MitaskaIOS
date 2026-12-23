@@ -5,35 +5,54 @@ umask 077
 
 usage() {
   cat <<'EOF'
-Usage: bash MitaskaAndroid/telegram-integration/build_private_phone.sh PRIVATE_OUTPUT_DIRECTORY
+Usage: bash MitaskaAndroid/telegram-integration/build_private_phone.sh [--sample] PRIVATE_OUTPUT_DIRECTORY
 
 Requires JDK 17, Gradle 8.10.2, Git, Python 3 and Android SDK 36,
 build-tools 36.0.0, NDK 27.2.12479018, CMake 3.22.1.
 Set MITASKA_TELEGRAM_API_ID and MITASKA_TELEGRAM_API_HASH privately
 or enter them at the interactive prompts. Do not commit or share them.
 Optional: MITASKA_CATALOGUE_ENDPOINT and MITASKA_CATALOGUE_PUBLIC_KEY.
+--sample: retain Telegram's documented, limited sample identity from pinned upstream.
+Use only for internal tests with a disposable test account; never publish.
 The APK contains the application's Telegram identity. Do not publish it.
 EOF
 }
 
 if [[ ${1:-} == --help ]]; then usage; exit 0; fi
+sample=false
+if [[ ${1:-} == --sample ]]; then sample=true; shift; fi
 if [[ $# != 1 ]]; then usage >&2; exit 2; fi
 if [[ ${GITHUB_ACTIONS:-} == true || ${CI:-} == true ]]; then
   echo "Private phone build must not run on public CI." >&2
   exit 2
 fi
-if [[ -z ${MITASKA_TELEGRAM_API_ID:-} && -t 0 ]]; then
-  read -r -p "Owner's Telegram API ID: " MITASKA_TELEGRAM_API_ID
+if [[ $sample == true ]]; then
+  if [[ -n ${MITASKA_TELEGRAM_API_ID:-} || -n ${MITASKA_TELEGRAM_API_HASH:-} ]]; then
+    echo "Unset owner identity before using --sample." >&2; exit 2
+  fi
+  export MITASKA_USE_UPSTREAM_SAMPLE=1
+  mode=sample-test
+  package=com.mitaska.client.lab.web
+  apk_name=Mitaska-Lab-private-arm64-debug.apk
+else
+  export MITASKA_USE_UPSTREAM_SAMPLE=0
+  mode=network
+  package=com.mitaska.client.web
+  apk_name=Mitaska-private-arm64-debug.apk
+  if [[ -z ${MITASKA_TELEGRAM_API_ID:-} && -t 0 ]]; then
+    read -r -p "Owner's Telegram API ID: " MITASKA_TELEGRAM_API_ID
+  fi
+  if [[ -z ${MITASKA_TELEGRAM_API_HASH:-} && -t 0 ]]; then
+    read -r -s -p "Owner's Telegram API hash (hidden): " MITASKA_TELEGRAM_API_HASH
+    printf '\n'
+  fi
+  if [[ ! ${MITASKA_TELEGRAM_API_ID:-} =~ ^[1-9][0-9]{0,9}$ || ! ${MITASKA_TELEGRAM_API_HASH:-} =~ ^[0-9a-fA-F]{32}$ ]]; then
+    echo "A valid owner-issued API ID and hash are required before a network build." >&2
+    exit 2
+  fi
+  export MITASKA_TELEGRAM_API_ID MITASKA_TELEGRAM_API_HASH
+  
 fi
-if [[ -z ${MITASKA_TELEGRAM_API_HASH:-} && -t 0 ]]; then
-  read -r -s -p "Owner's Telegram API hash (hidden): " MITASKA_TELEGRAM_API_HASH
-  printf '\n'
-fi
-if [[ ! ${MITASKA_TELEGRAM_API_ID:-} =~ ^[1-9][0-9]{0,9}$ || ! ${MITASKA_TELEGRAM_API_HASH:-} =~ ^[0-9a-fA-F]{32}$ ]]; then
-  echo "A valid owner-issued API ID and hash are required before a network build." >&2
-  exit 2
-fi
-export MITASKA_TELEGRAM_API_ID MITASKA_TELEGRAM_API_HASH
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 project=$(cd "$here/.." && pwd)
@@ -63,10 +82,10 @@ gradle --no-daemon -p "$project" :core:test :core:jar
 
 python3 "$here/prepare_upstream.py" "$work/upstream" "$project/core/build/libs/core.jar"
 python3 "$here/configure_phone_build.py" "$work/upstream" "$project/test-stand/app/src/main/java/com/mitaska/teststand/MainActivity.kt"
-test "$(cat "$work/upstream/mitaska-build-mode.txt")" = network
+test "$(cat "$work/upstream/mitaska-build-mode.txt")" = "$mode"
 
 # The app's public identity is now in generated source; stop forwarding it to child processes.
-unset MITASKA_TELEGRAM_API_ID MITASKA_TELEGRAM_API_HASH
+unset MITASKA_TELEGRAM_API_ID MITASKA_TELEGRAM_API_HASH MITASKA_USE_UPSTREAM_SAMPLE
 
 keytool -genkeypair -noprompt -storetype JKS -keyalg RSA -keysize 2048 -validity 3650 \
   -alias androidkey -storepass android -keypass android -dname "CN=Mitaska Internal Debug" \
@@ -84,11 +103,11 @@ keytool -genkeypair -noprompt -storetype JKS -keyalg RSA -keysize 2048 -validity
 
 mapfile -t apks < <(find "$work/upstream/TMessagesProj_AppStandalone/build/outputs" -name '*.apk' -type f)
 test "${#apks[@]}" -eq 1
-apk="$dest/Mitaska-private-arm64-debug.apk"
+apk="$dest/$apk_name"
 cp "${apks[0]}" "$apk"
 chmod 600 "$apk"
 "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk"
-"$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | grep -F "package: name='com.mitaska.client.web'"
+"$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | grep -F "package: name='$package'"
 "$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions "$apk" | grep -F 'android.permission.INTERNET'
 echo "Private test APK: $apk"
 echo "Keep this file private. No server is deployed by this build."
