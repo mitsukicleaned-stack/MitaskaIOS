@@ -14,6 +14,8 @@ import xml.etree.ElementTree as ET
 UPSTREAM = "4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7"
 PACKAGE = "com.mitaska.client"
 APP_ID = PACKAGE + ".web"
+SAMPLE_PACKAGE = PACKAGE + ".lab"
+SAMPLE_APP_ID = SAMPLE_PACKAGE + ".web"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 TOOLS = "{http://schemas.android.com/tools}"
 ET.register_namespace("android", ANDROID[1:-1])
@@ -28,7 +30,7 @@ def replace_one(source, pattern, value):
 def write_xml(path, tree):
     tree.write(path, encoding="utf-8", xml_declaration=True)
 
-def dummy_google_services():
+def dummy_google_services(app_id=APP_ID):
     # Syntactic resources only; this is not a real Firebase project.
     def client(package):
         return {
@@ -42,7 +44,7 @@ def dummy_google_services():
         }
     return {"project_info": {"project_number": "000000000000", "project_id": "mitaska-local-test"},
             "client": [client(p) for p in ("org.telegram.messenger", "org.telegram.messenger.beta",
-                                        "org.telegram.messenger.web", APP_ID)],
+                                        "org.telegram.messenger.web", app_id)],
             "configuration_version": "1"}
 
 def configure(root, fixture_source):
@@ -50,25 +52,42 @@ def configure(root, fixture_source):
         raise SystemExit("Wrong upstream revision")
     api_id = os.getenv("MITASKA_TELEGRAM_API_ID", "").strip()
     api_hash = os.getenv("MITASKA_TELEGRAM_API_HASH", "").strip()
+    sample_flag = os.getenv("MITASKA_USE_UPSTREAM_SAMPLE", "0")
+    if sample_flag not in ("0", "1"):
+        raise SystemExit("MITASKA_USE_UPSTREAM_SAMPLE must be 0 or 1")
+    sample = sample_flag == "1"
+    if sample and (api_id or api_hash):
+        raise SystemExit("Sample identity cannot be combined with owner credentials")
     if bool(api_id) != bool(api_hash):
         raise SystemExit("Both developer API credentials must be configured together")
-    live = bool(api_id)
-    if live and (not api_id.isdigit() or not 1 <= int(api_id) <= 2_147_483_647 or
+    live = bool(api_id) or sample
+    if not sample and live and (not api_id.isdigit() or not 1 <= int(api_id) <= 2_147_483_647 or
                  not re.fullmatch(r"[a-fA-F0-9]{32}", api_hash) or int(api_id) == 4):
         raise SystemExit("Invalid or upstream-owned Telegram application identity")
-    label = "Mitaska" if live else "Mitaska Preview"
+    label = "Mitaska Lab" if sample else ("Mitaska" if live else "Mitaska Preview")
+    package = SAMPLE_PACKAGE if sample else PACKAGE
+    app_id = SAMPLE_APP_ID if sample else APP_ID
+    mode = "sample-test" if sample else ("network" if live else "offline-preview")
     module = root / "TMessagesProj"
     app = root / "TMessagesProj_AppStandalone"
     props = root / "gradle.properties"
     text = props.read_text()
-    text = replace_one(text, r"(?m)^APP_PACKAGE=.*$", "APP_PACKAGE=" + PACKAGE)
+    text = replace_one(text, r"(?m)^APP_PACKAGE=.*$", "APP_PACKAGE=" + package)
     text = replace_one(text, r"(?m)^APP_VERSION_NAME=.*$", "APP_VERSION_NAME=0.2.0-test")
     text = replace_one(text, r"(?m)^org.gradle.jvmargs=.*$", "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g")
     props.write_text(text)
     buildvars = module / "src/main/java/org/telegram/messenger/BuildVars.java"
-    text = replace_one(buildvars.read_text(), r"public static int APP_ID\s*=\s*\d+;", "public static int APP_ID = " + (api_id if live else "0") + ";")
-    text = replace_one(text, r'public static String APP_HASH\s*=\s*"[^"]*";', 'public static String APP_HASH = "' + (api_hash if live else "") + '";')
-    buildvars.write_text(text)
+    original = buildvars.read_text()
+    if sample:
+        # Telegram documents this identity in its open source as testing-only.
+        # Preserve it only from the pinned upstream checkout. Never print or copy its hash.
+        if not re.search(r"public static int APP_ID\s*=\s*4;", original) or not re.search(
+                r'public static String APP_HASH\s*=\s*"[a-fA-F0-9]{32}";', original):
+            raise SystemExit("Pinned upstream sample identity not found")
+    else:
+        text = replace_one(original, r"public static int APP_ID\s*=\s*\d+;", "public static int APP_ID = " + (api_id if live else "0") + ";")
+        text = replace_one(text, r'public static String APP_HASH\s*=\s*"[^"]*";', 'public static String APP_HASH = "' + (api_hash if live else "") + '";')
+        buildvars.write_text(text)
 
     # One ABI for the first physical phone; keep every required native target.
     build = app / "build.gradle"
@@ -83,7 +102,7 @@ def configure(root, fixture_source):
 
     # Build-only dummy Google resources, not other developers' Firebase project.
     # Real Firebase setup is not required for this no-push internal build.
-    google = dummy_google_services()
+    google = dummy_google_services(app_id)
     for target in (module / "google-services.json", app / "google-services.json"):
         target.write_text(json.dumps(google))
     loader = module / "src/main/java/org/telegram/messenger/ApplicationLoader.java"
@@ -154,13 +173,13 @@ def configure(root, fixture_source):
 
     dest = module / "src/main/java/org/telegram/messenger/mitaska/MitaskaPhoneEntry.kt"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(ENTRY.replace("__LIVE__", "true" if live else "false"))
+    dest.write_text(ENTRY.replace("__LIVE__", "true" if live else "false").replace("__SAMPLE__", "true" if sample else "false"))
     if not live:
         target = module / "src/main/java/com/mitaska/teststand/MainActivity.kt"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(fixture_source.read_text())
-    (root / "mitaska-build-mode.txt").write_text("network" if live else "offline-preview")
-    print("Configured Mitaska phone build:", "network" if live else "offline preview")
+    (root / "mitaska-build-mode.txt").write_text(mode)
+    print("Configured Mitaska phone build:", mode)
 
 ENTRY = """package org.telegram.messenger.mitaska
 
@@ -174,6 +193,7 @@ import org.telegram.ui.LaunchActivity
 
 class MitaskaPhoneEntry : Activity() {
     private val live = __LIVE__
+    private val sample = __SAMPLE__
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         val view = LinearLayout(this).apply {
@@ -181,9 +201,10 @@ class MitaskaPhoneEntry : Activity() {
             val p = (24 * resources.displayMetrics.density).toInt()
             setPadding(p, p, p, p)
         }
-        view.addView(TextView(this).apply { text = "Mitaska"; textSize = 30f })
+        view.addView(TextView(this).apply { text = if (sample) "Mitaska Lab" else "Mitaska"; textSize = 30f })
         view.addView(TextView(this).apply {
-            text = if (live) "Неофициальный клиент, использующий Telegram API. Тестовая сборка; push-уведомления не настроены."
+            text = if (sample) "Внутренняя тестовая сборка с ограниченным образцом API Telegram. Только для выделенного тестового аккаунта; не распространять. Push-уведомления отключены. При ошибке API_ID_PUBLISHED_FLOOD прекратите проверку."
+            else if (live) "Неофициальный клиент, использующий Telegram API. Тестовая сборка; push-уведомления не настроены."
             else "Офлайн-проверка клиента. Интернет отключён, авторизация и отправка сообщений недоступны. Не вводите личные данные."
             textSize = 16f
         })
