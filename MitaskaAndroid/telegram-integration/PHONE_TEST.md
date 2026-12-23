@@ -49,3 +49,28 @@ This is not a release signing configuration.
 Network builds still require a real app identity, physical-device testing,
 actual catalogue and probe validation, push/service configuration, and the
 required open-source licence notices and source availability before release.
+
+
+## Mitaska Lab: documented upstream sample identity (internal only)
+Telegram's [developer documentation](https://core.telegram.org/api/obtaining_api_id#using-telegram-s-open-source-code)
+permits its open-source sample application identity for testing only. To build
+an internal network-enabled ARM64 APK on Linux/WSL with the required SDK:
+
+```bash
+bash MitaskaAndroid/telegram-integration/build_private_phone.sh --sample "$HOME/mitaska-private-builds"
+```
+
+The script retains the identity from the exact pinned upstream and does not
+require owner API ID/hash. It writes a private APK with package
+`com.mitaska.client.lab.web` (Mitaska Lab), distinct from the normal client.
+Use only a dedicated test account, not a primary account. Stop if Telegram
+returns API_ID_PUBLISHED_FLOOD or another account restriction; do not retry
+in a loop. Never upload or publicly distribute the sample APK.
+Public CI verifies compilation then discards the APK. The owner still needs
+an independent registered application identity before distribution.
+
+Local build configuration regression tests:
+```bash
+cd MitaskaAndroid/telegram-integration
+python3 -m unittest -v test_phone_modes
+```
