@@ -64,7 +64,8 @@ internal class LabPool(private val context: Context) {
     suspend fun fetch(): CataloguePayload = withContext(Dispatchers.IO) {
         val now = Instant.now().epochSecond
         val rows = linkedMapOf<String,Row>()
-        val saved = JSONArray(prefs.getString("rows","[]") ?: "[]")
+        val saved = try { JSONArray(prefs.getString("rows","[]") ?: "[]") }
+            catch (_: org.json.JSONException) { JSONArray() }
         for (i in 0 until saved.length()) {
             val v = saved.getJSONArray(i)
             val r = parse(v.getString(0),v.getLong(1)) ?: continue
@@ -90,7 +91,7 @@ internal class LabPool(private val context: Context) {
             }
             return valid
         }
-        if (!prefs.contains("rows")) {
+        if (rows.isEmpty()) {
             val stamp = Instant.parse("2026-12-23T11:08:08Z").epochSecond
             if (now-stamp in -3600L..604800L) {
                 val lines = context.assets.open("mitaska_seed.txt").bufferedReader().use { it.readLines() }
@@ -107,6 +108,7 @@ internal class LabPool(private val context: Context) {
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { null }
                 row.tested = Instant.now().epochSecond
+                if (ms != null) row.seen = row.tested
                 row.ping = ms ?: -1
                 row.failures = if (ms == null) row.failures + 1 else 0
             } }.awaitAll()
@@ -114,8 +116,8 @@ internal class LabPool(private val context: Context) {
         fun available() = rows.values.filter { it.ping >= 0 && now-it.tested in -60L..300L }
         fun eligible() = rows.values.filter { it.tested == 0L || now-it.tested >=
             when (it.failures) { 0 -> 120L; 1 -> 300L; 2 -> 1800L; else -> 21600L } }
-            .shuffled().sortedBy { it.tested }
-        val recheck = available().filter { now-it.tested >= 120 }.sortedBy { it.tested }.take(2)
+            .shuffled().sortedBy { if (it.tested == 0L) now - 600L else it.tested }
+        val recheck = available().filter { now-it.tested >= 120 }.sortedBy { it.ping }.take(2)
         total = rows.size
         val first = (recheck + eligible()).distinctBy { it.item.host }.take(4)
         checkBatch(first)
@@ -123,7 +125,7 @@ internal class LabPool(private val context: Context) {
             val results = sync.awaitAll().map { ingest(it,now) }
             nextSync = now + if (results.all { it }) 900 else 180
         }
-        if (saved.length() == 0 && sync.isEmpty() && available().isEmpty()) {
+        if (saved.length() == 0 && sync.isEmpty() && available().isEmpty() && now >= nextSync) {
             feeds.map { url -> async { try { download(url) } catch (_: java.io.IOException) { emptyList<String>() } } }
                 .awaitAll().forEach { ingest(it,now) }
             nextSync = now + 180
