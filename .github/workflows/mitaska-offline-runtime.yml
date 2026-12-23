@@ -39,26 +39,33 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions MitaskaAndroid/test-stand/app/build/outputs/apk/debug/app-debug.apk > permissions.txt
           if grep -F 'android.permission.INTERNET' permissions.txt; then exit 1; fi
       - name: Install and test on Android emulator
+        timeout-minutes: 14
         shell: bash
         run: |
           set -euo pipefail
           test -e /dev/kvm
           sudo chmod a+rw /dev/kvm
-          echo no | avdmanager create avd -n mitaska_test -k 'system-images;android-35;default;x86_64' --force
+          echo no | timeout 90 avdmanager create avd -n mitaska_test -k 'system-images;android-35;default;x86_64' --force
           "$ANDROID_HOME/emulator/emulator" -avd mitaska_test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on > emulator.log 2>&1 &
-          trap 'adb logcat -d > device.log || true; adb emu kill || true' EXIT
-          timeout 300 adb wait-for-device
-          for i in $(seq 1 120); do
-            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+          emulator_pid=$!
+          trap 'timeout 15 adb logcat -d > device.log || true; timeout 10 adb emu kill || true; kill "$emulator_pid" 2>/dev/null || true' EXIT
+          timeout 30 adb start-server
+          echo 'Waiting for ADB device'
+          timeout 180 adb wait-for-device
+          echo 'Waiting for completed boot'
+          deadline=$((SECONDS + 180))
+          until [ "$(timeout 5 adb shell getprop sys.boot_completed | tr -d '\r' || true)" = 1 ]; do
+            kill -0 "$emulator_pid" || { tail -100 emulator.log; exit 1; }
+            if [ "$SECONDS" -ge "$deadline" ]; then tail -100 emulator.log; exit 1; fi
             sleep 2
           done
-          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
-          adb shell input keyevent 82
-          adb shell settings put global window_animation_scale 0
-          adb shell settings put global transition_animation_scale 0
-          adb shell settings put global animator_duration_scale 0
-          adb install MitaskaAndroid/test-stand/app/build/outputs/apk/debug/app-debug.apk
-          adb shell am start -W -n com.mitaska.teststand/.MainActivity
+          echo 'Android boot completed'
+          timeout 15 adb shell input keyevent 82
+          timeout 15 adb shell settings put global window_animation_scale 0
+          timeout 15 adb shell settings put global transition_animation_scale 0
+          timeout 15 adb shell settings put global animator_duration_scale 0
+          timeout 60 adb install MitaskaAndroid/test-stand/app/build/outputs/apk/debug/app-debug.apk
+          timeout 45 adb shell am start -W -n com.mitaska.teststand/.MainActivity
           python3 - <<'PY'
           import re
           import subprocess
@@ -70,7 +77,7 @@ jobs:
               data = subprocess.check_output(["adb", "shell", "cat", "/sdcard/mitaska.xml"], timeout=10)
               return ET.fromstring(data)
 
-          def until(predicate, attempts=15):
+          def until(predicate, attempts=8):
               for _ in range(attempts):
                   try:
                       result = predicate(dump())
@@ -88,13 +95,13 @@ jobs:
 
           bounds = until(find_button)
           x1,y1,x2,y2 = map(int, re.findall(r"\d+", bounds))
-          subprocess.run(["adb", "shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2)], check=True)
+          subprocess.run(["adb", "shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2)], check=True, timeout=15)
           expected = "PASS — automatic, failover, manual, outage, disabled, signature and expiry"
           root = until(lambda root: root if any(expected in n.get("text", "") for n in root.iter("node")) else None)
           ET.ElementTree(root).write("offline-smoke.xml", encoding="utf-8")
           print(expected)
           PY
-          adb exec-out screencap -p > offline-smoke.png
+          timeout 15 adb exec-out screencap -p > offline-smoke.png
       - uses: actions/upload-artifact@v4
         if: always()
         with:
