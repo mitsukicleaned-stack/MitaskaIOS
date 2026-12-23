@@ -45,7 +45,12 @@ jobs:
           set -euo pipefail
           test -e /dev/kvm
           sudo chmod a+rw /dev/kvm
-          echo no | timeout 90 avdmanager create avd -n mitaska_test -k 'system-images;android-35;default;x86_64' --force
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | timeout 90 avdmanager create avd -p "$ANDROID_AVD_HOME/mitaska_test.avd" -n mitaska_test -k 'system-images;android-35;default;x86_64' --force
+          printf 'path=%s\ntarget=android-35\n' "$ANDROID_AVD_HOME/mitaska_test.avd" > "$ANDROID_AVD_HOME/mitaska_test.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx mitaska_test
           "$ANDROID_HOME/emulator/emulator" -avd mitaska_test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on > emulator.log 2>&1 &
           emulator_pid=$!
           trap 'timeout 15 adb logcat -d > device.log || true; timeout 10 adb emu kill || true; kill "$emulator_pid" 2>/dev/null || true' EXIT
