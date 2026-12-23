@@ -25,6 +25,7 @@ import org.telegram.tgnet.ConnectionsManager
 /** Foreground-only bridge. Empty compile configuration never contacts any server. */
 object MitaskaRuntime : Application.ActivityLifecycleCallbacks {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var pool: LabPool? = null
     private var installed = false
     private var started = 0
     private var refreshJob: Job? = null
@@ -41,12 +42,19 @@ object MitaskaRuntime : Application.ActivityLifecycleCallbacks {
         if (installed) return
         installed = true
         app = application
-        if (MitaskaBuildConfiguration.ENDPOINT.isBlank() || MitaskaBuildConfiguration.PUBLIC_KEY.isBlank()) return
+        if (!MitaskaBuildConfiguration.LAB_POOL && (MitaskaBuildConfiguration.ENDPOINT.isBlank() || MitaskaBuildConfiguration.PUBLIC_KEY.isBlank())) return
         val mode = runCatching {
             ConnectionMode.valueOf(prefs().getString("mode", ConnectionMode.AUTOMATIC.name)!!)
         }.getOrDefault(ConnectionMode.AUTOMATIC)
         ownsTransport = mode != ConnectionMode.DISABLED
         val applier = TelegramAndroidProxyApplier { ownsTransport }
+        if (MitaskaBuildConfiguration.LAB_POOL) {
+            val local = LabPool(application)
+            pool = local
+            controller = ProxyConnectionController(ProxyFailoverManager(applier), local::fetch, applier::disable, initialMode = mode)
+            application.registerActivityLifecycleCallbacks(this)
+            return
+        }
         val repo = ProxyCatalogueRepository(
             MitaskaBuildConfiguration.ENDPOINT,
             CatalogueVerifier(MitaskaBuildConfiguration.PUBLIC_KEY),
@@ -78,7 +86,12 @@ object MitaskaRuntime : Application.ActivityLifecycleCallbacks {
                     ctl.refresh()
                     prefs().getString("manual_id", null)?.let { ctl.selectManual(it) }
                 }
-                ctl.runRefreshLoop()
+                if (pool == null) ctl.runRefreshLoop() else {
+                    while (true) {
+                        ctl.refresh()
+                        kotlinx.coroutines.delay(if (pool?.ready == 0) 10_000L else 60_000L)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -110,8 +123,11 @@ object MitaskaRuntime : Application.ActivityLifecycleCallbacks {
         val state = ctl.status.value
         val connected = ConnectionsManager.getInstance(UserConfig.selectedAccount).connectionState ==
             ConnectionsManager.ConnectionStateConnected
-        val message = "Mode: " + state.mode.name +
-            "\nCatalogue: " + if (state.catalogueAvailable) "available" else "unavailable"
+        val message = pool?.let {
+            "Режим " + state.mode.name + "\nВ базе " + it.total + " · Ответили " + it.ready +
+                "\nАктивный сервер " + (ctl.availableCandidates.value.firstOrNull { c -> c.id == state.activeCandidateId }?.host ?: "нет подтверждения")
+        } ?: ("Mode: " + state.mode.name +
+            "\nCatalogue: " + if (state.catalogueAvailable) "available" else "unavailable")
         AlertDialog.Builder(activity).setTitle("Mitaska Connect")
             .setMessage(message + "\nTelegram transport: " + if (connected) "connected" else "not confirmed")
             .setPositiveButton("Automatic") { _, _ ->
@@ -138,10 +154,10 @@ object MitaskaRuntime : Application.ActivityLifecycleCallbacks {
     private fun choose(activity: Activity, ctl: ProxyConnectionController) {
         val candidates = ctl.availableCandidates.value
         if (candidates.isEmpty()) {
-            toast(activity, "No verified catalogue available")
+            toast(activity, "Пока нет доступных серверов")
             return
         }
-        val labels = candidates.map { "${it.host}:${it.port} · ${it.latencyMs} ms (server estimate)" }.toTypedArray()
+        val labels = candidates.map { "${it.host}:${it.port} · ${it.latencyMs} ms" }.toTypedArray()
         AlertDialog.Builder(activity).setTitle("Choose proxy")
             .setItems(labels) { _, index ->
                 val candidate = candidates[index]
