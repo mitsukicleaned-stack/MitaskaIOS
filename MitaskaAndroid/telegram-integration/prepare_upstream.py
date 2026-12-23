@@ -68,6 +68,7 @@ def build_configuration() -> str:
     def kotlin_string(value):
         return json.dumps(value).replace("$", "\\$")
     return ("package org.telegram.messenger.mitaska\\n\\ninternal object MitaskaBuildConfiguration {\\n"
+            + "    const val LAB_POOL = " + ("true" if not endpoint and os.getenv("MITASKA_USE_UPSTREAM_SAMPLE") == "1" else "false") + "\\n"
             + "    const val ENDPOINT = " + kotlin_string(endpoint) + "\\n"
             + "    const val PUBLIC_KEY = " + kotlin_string(key) + "\\n}\\n").replace("\\n", "\n")
 
@@ -96,6 +97,10 @@ def prepare(checkout: Path, jar: Path) -> None:
     patched_application = patch_lifecycle(application.read_text(encoding="utf-8"))
     patched_settings = patch_settings(settings.read_text(encoding="utf-8"))
     configuration = build_configuration()
+    if "const val LAB_POOL = true" in configuration:
+        assets = module / "src/main/assets"
+        assets.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(OVERLAY / "mitaska_seed.txt", assets / "mitaska_seed.txt")
     destination.mkdir(parents=True)
     lib.parent.mkdir(parents=True, exist_ok=True)
     for source in sorted(OVERLAY.glob("*.kt")):
