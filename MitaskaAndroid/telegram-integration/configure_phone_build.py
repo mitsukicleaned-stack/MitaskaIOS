@@ -203,7 +203,7 @@ class MitaskaPhoneEntry : Activity() {
         }
         view.addView(TextView(this).apply { text = if (sample) "Mitaska Lab" else "Mitaska"; textSize = 30f })
         view.addView(TextView(this).apply {
-            text = if (sample) "Внутренняя тестовая сборка с ограниченным образцом API Telegram. Только для выделенного тестового аккаунта; не распространять. Push-уведомления отключены. При ошибке API_ID_PUBLISHED_FLOOD прекратите проверку."
+            text = if (sample) "Внутренняя тестовая сборка с ограниченным образцом API Telegram. Mitaska Connect автоматически проверяет публичные прокси. Их операторы видят IP и время подключения. Только для выделенного тестового аккаунта; не распространять. Push-уведомления отключены. При ошибке API_ID_PUBLISHED_FLOOD прекратите проверку."
             else if (live) "Неофициальный клиент, использующий Telegram API. Тестовая сборка; push-уведомления не настроены."
             else "Офлайн-проверка клиента. Интернет отключён, авторизация и отправка сообщений недоступны. Не вводите личные данные."
             textSize = 16f
