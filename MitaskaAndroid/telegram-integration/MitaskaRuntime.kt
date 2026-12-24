@@ -87,9 +87,17 @@ object MitaskaRuntime : Application.ActivityLifecycleCallbacks {
                     prefs().getString("manual_id", null)?.let { ctl.selectManual(it) }
                 }
                 if (pool == null) ctl.runRefreshLoop() else {
+                    val local = requireNotNull(pool)
+                    runCatching { MitaskaFeedJob.schedule(requireNotNull(app),true) }
+                    launch {
+                        while (true) {
+                            local.collect()
+                            kotlinx.coroutines.delay(if (local.sourceCount()==0) 300_000L else 900_000L)
+                        }
+                    }
                     while (true) {
                         ctl.refresh()
-                        kotlinx.coroutines.delay(if (pool?.ready == 0) 10_000L else 60_000L)
+                        kotlinx.coroutines.delay(when { local.ready == 0 && local.testedCount < 60 -> 1200L; local.ready == 0 -> 6000L; local.ready < 3 -> 12000L; else -> 60000L })
                     }
                 }
             } catch (e: CancellationException) {
@@ -103,6 +111,7 @@ object MitaskaRuntime : Application.ActivityLifecycleCallbacks {
     @JvmStatic fun nativeOverride() {
         val ctl = controller ?: return
         ownsTransport = false
+        if (pool != null) runCatching { MitaskaFeedJob.schedule(requireNotNull(app),false) }
         prefs().edit().putString("mode", ConnectionMode.DISABLED.name).apply()
         refreshJob?.cancel()
         refreshJob = null
@@ -120,17 +129,20 @@ object MitaskaRuntime : Application.ActivityLifecycleCallbacks {
                 .setPositiveButton(android.R.string.ok, null).show()
             return
         }
+        fun diagnostics(): String {
         val state = ctl.status.value
         val connected = ConnectionsManager.getInstance(UserConfig.selectedAccount).connectionState ==
             ConnectionsManager.ConnectionStateConnected
         val message = pool?.let {
-            "Режим " + state.mode.name + "\nВ базе " + it.total + " · Ответили " + it.ready +
+            "Режим " + state.mode.name + "\nВ базе " + it.total + " · Ответили " + it.ready + "\nПроверок " + it.testedCount + " · Источники за сутки " + it.sourceCount() + "/6" +
                 "\nАктивный сервер " + (ctl.availableCandidates.value.firstOrNull { c -> c.id == state.activeCandidateId }?.host ?: "нет подтверждения")
         } ?: ("Mode: " + state.mode.name +
             "\nCatalogue: " + if (state.catalogueAvailable) "available" else "unavailable")
-        AlertDialog.Builder(activity).setTitle("Mitaska Connect")
-            .setMessage(message + "\nTelegram transport: " + if (connected) "connected" else "not confirmed")
-            .setPositiveButton("Automatic") { _, _ ->
+        return message + "\nTelegram " + if (connected) "подключён" else "подключение…"
+        }
+        val dialog = AlertDialog.Builder(activity).setTitle("Mitaska Connect")
+            .setMessage(diagnostics())
+            .setPositiveButton("Авто") { _, _ ->
                 ownsTransport = true
                 prefs().edit().putString("mode", ConnectionMode.AUTOMATIC.name).apply()
                 scope.launch {
@@ -139,9 +151,10 @@ object MitaskaRuntime : Application.ActivityLifecycleCallbacks {
                     catch (_: Exception) { toast(activity, "Connection could not be applied") }
                 }
             }
-            .setNeutralButton("Choose server") { _, _ -> choose(activity, ctl) }
-            .setNegativeButton("Turn off") { _, _ ->
+            .setNeutralButton("Серверы") { _, _ -> choose(activity, ctl) }
+            .setNegativeButton("Выкл.") { _, _ ->
                 ownsTransport = false
+                if (pool != null) runCatching { MitaskaFeedJob.schedule(requireNotNull(app),false) }
                 prefs().edit().putString("mode", ConnectionMode.DISABLED.name).apply()
                 refreshJob?.cancel()
                 refreshJob = null
@@ -149,6 +162,13 @@ object MitaskaRuntime : Application.ActivityLifecycleCallbacks {
                 monitor = null
                 scope.launch { ctl.disable() }
             }.show()
+        val updates = scope.launch {
+            while (dialog.isShowing && !activity.isFinishing && !activity.isDestroyed) {
+                dialog.setMessage(diagnostics())
+                kotlinx.coroutines.delay(1000L)
+            }
+        }
+        dialog.setOnDismissListener { updates.cancel() }
     }
 
     private fun choose(activity: Activity, ctl: ProxyConnectionController) {
@@ -158,7 +178,7 @@ object MitaskaRuntime : Application.ActivityLifecycleCallbacks {
             return
         }
         val labels = candidates.map { "${it.host}:${it.port} · ${it.latencyMs} ms" }.toTypedArray()
-        AlertDialog.Builder(activity).setTitle("Choose proxy")
+        AlertDialog.Builder(activity).setTitle("Выбор прокси")
             .setItems(labels) { _, index ->
                 val candidate = candidates[index]
                 ownsTransport = true
