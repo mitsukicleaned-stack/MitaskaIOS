@@ -68,7 +68,7 @@ def build_configuration() -> str:
     def kotlin_string(value):
         return json.dumps(value).replace("$", "\\$")
     return ("package org.telegram.messenger.mitaska\\n\\ninternal object MitaskaBuildConfiguration {\\n"
-            + "    const val LAB_POOL = " + ("true" if not endpoint and os.getenv("MITASKA_USE_UPSTREAM_SAMPLE") == "1" else "false") + "\\n"
+            + "    const val LAB_POOL = " + ("true" if not endpoint and (os.getenv("MITASKA_USE_UPSTREAM_SAMPLE") == "1" or (os.getenv("MITASKA_TELEGRAM_API_ID") and os.getenv("MITASKA_TELEGRAM_API_HASH"))) else "false") + "\\n"
             + "    const val ENDPOINT = " + kotlin_string(endpoint) + "\\n"
             + "    const val PUBLIC_KEY = " + kotlin_string(key) + "\\n}\\n").replace("\\n", "\n")
 
@@ -118,3 +118,4 @@ if __name__ == "__main__":
     parser.add_argument("core_jar", type=Path)
     args = parser.parse_args()
     prepare(args.checkout.resolve(), args.core_jar.resolve())
+
