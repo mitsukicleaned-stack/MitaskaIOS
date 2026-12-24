@@ -15,14 +15,17 @@ internal class LabPool(private val context: Context) {
     private val probe = TelegramDeviceProxyProbe()
     private val feeds = listOf(
         "https://raw.githubusercontent.com/tgmtproxy/telegram-mtproto-proxy-list/main/proxies.txt",
-        "https://iwizard7.github.io/MTProxy_list/stable.txt"
+        "https://iwizard7.github.io/MTProxy_list/stable.txt",
+        "https://raw.githubusercontent.com/shablin/mtproto-proxy/main/data/valid_proxy.txt",
+        "https://raw.githubusercontent.com/kort0881/telegram-proxy-collector/main/verified/proxy_links_tme_clean.txt",
+        "https://t.me/s/ProxyMTProto", "https://t.me/s/MTP_roto"
     )
-    private val link = Regex("""(?:https://t\.me/|tg://)proxy\?server=([0-9.]{7,15})&port=443&secret=([a-f0-9]{32}|dd[a-f0-9]{32}|ee[a-f0-9]{32}(?:[a-f0-9]{2}){1,128})""")
+    private val link = Regex("""(?:https://t\.me/|tg://)proxy\?server=([0-9.]{7,15})&port=(443|80|8443|8880|2053|2083|2087|2096)&secret=([a-f0-9]{32}|dd[a-f0-9]{32}|ee[a-f0-9]{32}(?:[a-f0-9]{2}){1,128})""")
     private data class Row(val line: String, val item: ProxyCandidate, var seen: Long,
         var tested: Long = 0, var failures: Int = 0, var ping: Int = -1)
 
     private fun parse(line: String, seen: Long): Row? {
-        val (host, secret) = link.matchEntire(line)?.destructured ?: return null
+        val (host, port, secret) = link.matchEntire(line)?.destructured ?: return null
         val parts = host.split('.')
         if (parts.size != 4 || parts.any { (it.toIntOrNull() ?: -1) !in 0..255 || it != it.toInt().toString() }) return null
         val (a,b,c) = parts.map { it.toInt() }
@@ -31,8 +34,8 @@ internal class LabPool(private val context: Context) {
             a == 192 && (b in listOf(0,168) || b == 88 && c == 99) ||
             a == 198 && (b in 18..19 || b == 51 && c == 100) ||
             a == 203 && b == 0 && c == 113) return null
-        val id = host + "-" + java.util.UUID.nameUUIDFromBytes(secret.toByteArray())
-        return Row(line, ProxyCandidate(id, "mtproto", host, 443, secret,
+        val id = host + "-" + port + "-" + java.util.UUID.nameUUIDFromBytes(secret.toByteArray())
+        return Row(line, ProxyCandidate(id, "mtproto", host, port.toInt(), secret,
             sourceId = "lab", latencyMs = 0, checkedAt = Instant.EPOCH.toString()), seen)
     }
 
@@ -49,7 +52,7 @@ internal class LabPool(private val context: Context) {
                 var n = 0
                 while (n < bytes.size && android.os.SystemClock.elapsedRealtime() < deadline) {
                     val count = input.read(bytes,n,bytes.size-n)
-                    if (count < 0) return String(bytes,0,n,Charsets.UTF_8).lines().take(3000)
+                    if (count < 0) return extract(String(bytes,0,n,Charsets.UTF_8))
                     n += count
                 }
             }
@@ -57,9 +60,37 @@ internal class LabPool(private val context: Context) {
         } finally { conn.disconnect() }
     }
 
+    private val rawLink = Regex("""(?:https://t\.me/|tg://)proxy\?server=([0-9.]{7,15})&port=([0-9]{1,5})&secret=([a-zA-Z0-9_%+/=-]{20,500})(?=[\s"'<>#&]|$)""")
+    private fun extract(body: String): List<String> {
+        val hex = Regex("[0-9A-Fa-f]+")
+        return rawLink.findAll(body.replace("&amp;","&")).take(2500).mapNotNull { m ->
+            val (host,port,raw) = m.destructured
+            val v = android.net.Uri.decode(raw)
+            val key = if (hex.matches(v)) v.lowercase() else try {
+                android.util.Base64.decode(v.replace('-','+').replace('_','/'),0)
+                    .joinToString("") { (it.toInt() and 255).toString(16).padStart(2,'0') }
+            } catch (_: IllegalArgumentException) { return@mapNotNull null }
+            parse("https://t.me/proxy?server=$host&port=$port&secret=$key",0L)?.line
+        }.distinctBy { it.substringBefore("&port=") }.take(500).toList()
+    }
+    suspend fun collect() = withContext(Dispatchers.IO) {
+        val results = feeds.map { url -> async {
+            try { download(url) } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { emptyList<String>() }
+        } }.awaitAll()
+        currentCoroutineContext().ensureActive()
+        val editor = prefs.edit()
+        val stamp = Instant.now().epochSecond
+        results.forEachIndexed { index, lines ->
+            if (lines.isNotEmpty()) editor.putString("feed$index",lines.joinToString("\n")).putLong("time$index",stamp)
+        }
+        editor.putLong("attempt",stamp).apply()
+    }
+    fun sourceCount(): Int = feeds.indices.count { Instant.now().epochSecond - prefs.getLong("time$it",0L) in 0L..86400L }
+    @Volatile var testedCount = 0
     @Volatile var total = 0
     @Volatile var ready = 0
-    private var nextSync = 0L
+    private var cold = true
 
     suspend fun fetch(): CataloguePayload = withContext(Dispatchers.IO) {
         val now = Instant.now().epochSecond
@@ -86,22 +117,22 @@ internal class LabPool(private val context: Context) {
                     if (stale != null) rows.remove(stale.item.host)
                 }
                 if (old == null && rows.size < 1000) rows[r.item.host] = r
-                else if (old != null && old.item.id == r.item.id) old.seen = stamp
+                else if (old != null && old.item.id == r.item.id) old.seen = maxOf(old.seen,stamp)
                 else if (old != null && old.failures >= 3 && now-old.tested >= 21600) rows[r.item.host] = r
             }
             return valid
         }
         if (rows.isEmpty()) {
-            val stamp = Instant.parse("2026-12-23T11:08:08Z").epochSecond
+            val stamp = Instant.parse("2026-12-24T00:00:00Z").epochSecond
             if (now-stamp in -3600L..604800L) {
                 val lines = context.assets.open("mitaska_seed.txt").bufferedReader().use { it.readLines() }
-                ingest(lines.shuffled(),now)
+                ingest(lines.take(3) + lines.drop(3).shuffled(),now)
             }
         }
-        // Probe the offline seed before waiting for potentially blocked HTTPS feeds.
-        val sync = if (now >= nextSync && (saved.length() > 0 || rows.isEmpty())) feeds.map { url ->
-            async { try { download(url) } catch (e: java.io.IOException) { emptyList<String>() } }
-        } else emptyList()
+        for (i in feeds.indices) {
+            val t = prefs.getLong("time$i",0L)
+            if (now-t in 0L..86400L) ingest(prefs.getString("feed$i","").orEmpty().lines(),t)
+        }
         suspend fun checkBatch(batch: List<Row>) = coroutineScope {
             batch.map { row -> async {
                 val ms = try { withTimeoutOrNull(4000L) { probe.ping(row.item) } }
@@ -117,23 +148,13 @@ internal class LabPool(private val context: Context) {
         fun eligible() = rows.values.filter { it.tested == 0L || now-it.tested >=
             when (it.failures) { 0 -> 120L; 1 -> 300L; 2 -> 1800L; else -> 21600L } }
             .shuffled().sortedBy { if (it.tested == 0L) now - 600L else it.tested }
-        val recheck = available().filter { now-it.tested >= 120 }.sortedBy { it.ping }.take(2)
+        val recheck = rows.values.filter { it.ping >= 0 && (cold || now-it.tested >= 120) }.sortedBy { it.ping }.take(2)
         total = rows.size
-        val first = (recheck + eligible()).distinctBy { it.item.host }.take(4)
+        val initial = if (saved.length()==0) rows.values.take(2) else emptyList()
+        val first = (recheck + initial + eligible()).distinctBy { it.item.host }.take(4)
         checkBatch(first)
-        if (sync.isNotEmpty()) {
-            val results = sync.awaitAll().map { ingest(it,now) }
-            nextSync = now + if (results.all { it }) 900 else 180
-        }
-        if (saved.length() == 0 && sync.isEmpty() && available().isEmpty() && now >= nextSync) {
-            feeds.map { url -> async { try { download(url) } catch (_: java.io.IOException) { emptyList<String>() } } }
-                .awaitAll().forEach { ingest(it,now) }
-            nextSync = now + 180
-        }
-        for (batch in eligible().take(8).chunked(4)) {
-            if (available().size >= 3) break
-            checkBatch(batch)
-        }
+        cold = false
+        testedCount += first.size
         val data = JSONArray()
         for (r in rows.values) data.put(JSONArray().put(r.line).put(r.seen).put(r.tested).put(r.failures).put(r.ping))
         prefs.edit().putString("rows",data.toString()).apply()
@@ -143,5 +164,32 @@ internal class LabPool(private val context: Context) {
         }
         ready = live.size
         CataloguePayload(1,Instant.now().toString(),90,live)
+    }
+}
+
+class MitaskaFeedJob : android.app.job.JobService() {
+    private var work: Job? = null
+    override fun onStartJob(params: android.app.job.JobParameters): Boolean {
+        if (getSharedPreferences("mitaska_connect",0).getString("mode","") == "DISABLED") return false
+        work = CoroutineScope(Dispatchers.Main).launch {
+            try { LabPool(applicationContext).collect() }
+            finally { if (isActive) jobFinished(params,false) }
+        }
+        return true
+    }
+    override fun onStopJob(params: android.app.job.JobParameters): Boolean {
+        work?.cancel()
+        return false
+    }
+    companion object {
+        fun schedule(ctx: Context, enabled: Boolean) {
+            val scheduler = ctx.getSystemService(android.app.job.JobScheduler::class.java) ?: return
+            val id = 740304
+            if (!enabled) scheduler.cancel(id)
+            else if (scheduler.getPendingJob(id) == null)
+                scheduler.schedule(android.app.job.JobInfo.Builder(id,android.content.ComponentName(ctx,MitaskaFeedJob::class.java))
+                    .setPeriodic(3600000L).setRequiredNetworkType(android.app.job.JobInfo.NETWORK_TYPE_UNMETERED)
+                    .setRequiresBatteryNotLow(true).build())
+        }
     }
 }
