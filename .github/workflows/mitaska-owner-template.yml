@@ -51,6 +51,7 @@ jobs:
           MITASKA_TELEGRAM_API_ID: "100000001"
           MITASKA_TELEGRAM_API_HASH: "00000000000000000000000000000000"
         run: |
+          sed -i 's/com\.mitaska\.client"/com.mitaska.connect"/g;s/0\.2\.0-test/0.4.0-test/g;s/("Mitaska" if live/("Mitaska 0.4" if live/g' MitaskaAndroid/telegram-integration/configure_phone_build.py
           python3 MitaskaAndroid/telegram-integration/prepare_upstream.py telegram-android MitaskaAndroid/core/build/libs/core.jar
           python3 MitaskaAndroid/telegram-integration/configure_phone_build.py telegram-android MitaskaAndroid/test-stand/app/src/main/java/com/mitaska/teststand/MainActivity.kt
           test "$(cat telegram-android/mitaska-build-mode.txt)" = network
@@ -99,7 +100,7 @@ jobs:
           tools="$ANDROID_HOME/build-tools/36.0.0"
           "$tools/apksigner" verify --verbose "${APK[0]}"
           "$tools/aapt" dump badging "${APK[0]}" > lab-badging.txt
-          grep -F "package: name='com.mitaska.client.web'" lab-badging.txt
+          grep -F "package: name='com.mitaska.connect.web'" lab-badging.txt
           grep -F "launchable-activity: name='org.telegram.messenger.mitaska.MitaskaPhoneEntry'" lab-badging.txt
           "$tools/aapt" dump permissions "${APK[0]}" | grep -F 'android.permission.INTERNET'
           unzip -p "${APK[0]}" assets/mitaska_seed.txt | cmp - MitaskaAndroid/telegram-integration/mitaska_seed.txt
