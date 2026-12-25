@@ -178,7 +178,7 @@ void ActivityHistory::purgeExpired(const QDateTime &utcNow) {
 
             auto &events = chatIt.value();
             for (auto eventIt = events.begin(); eventIt != events.end();) {
-                const qint64 age = eventIt->endedAtUtc.msecsTo(now);
+                const qint64 age = eventIt->startedAtUtc.msecsTo(now);
                 if (age >= retentionMilliseconds) {
                     eventIt = events.erase(eventIt);
                 } else {
