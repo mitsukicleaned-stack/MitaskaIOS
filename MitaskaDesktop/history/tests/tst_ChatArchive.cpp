@@ -132,7 +132,7 @@ public:
         ++requests;
 
         const int offset = cursor.isEmpty() ? 0 : cursor.toInt();
-        const int count = qMin(limit, source.size() - offset);
+        const int count = qMin(qMin(limit, 2), int(source.size()) - offset);
 
         ArchiveHistoryPage page;
         for (int index = offset; index < offset + count; ++index) {
