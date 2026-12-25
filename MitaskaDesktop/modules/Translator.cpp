@@ -17,7 +17,7 @@ QString keyOf(const IncomingMessageKey &key) {
 }
 
 QString keyOf(const DraftTranslationTarget &key) {
-    return key.accountId + QLatin1Char(':') + key.peerId + QLatin1Char(':') + key.topicId;
+    return key.accountId + QLatin1Char(':') + key.peerId + QLatin1Char(':') + key.topicId + QLatin1Char(':') + QString::number(key.draftRevision);
 }
 
 } // namespace
@@ -57,8 +57,8 @@ Result<quint64> TranslatorService::translateIncoming(const IncomingMessageKey &k
     const auto id = next_++;
     pending_.insert(id, provider);
     provider->translate(id, text, "auto", target,
-        [this, id, key, editor](quint64, Result<QString> result) mutable {
-            if (!pending_.remove(id) || !editor->incomingValid(key)) return;
+        [this, guard=QPointer<TranslatorService>(this), id, key, editor=QPointer<ITranslationEditor>(editor)](quint64, Result<QString> result) mutable {
+            if (!guard || !pending_.remove(id) || !editor || !editor->incomingValid(key)) return;
             if (result.ok()) {
                 incoming_.insert(keyOf(key), result.value());
                 editor->showIncoming(key, result.value());
@@ -79,8 +79,8 @@ Result<quint64> TranslatorService::translateDraft(const DraftTranslationTarget &
     const auto id = next_++;
     pending_.insert(id, provider);
     provider->translate(id, text, "auto", language,
-        [this, id, target, editor](quint64, Result<QString> result) mutable {
-            if (!pending_.remove(id) || !editor->draftValid(target)) return;
+        [this, guard=QPointer<TranslatorService>(this), id, target, editor=QPointer<ITranslationEditor>(editor)](quint64, Result<QString> result) mutable {
+            if (!guard || !pending_.remove(id) || !editor || !editor->draftValid(target)) return;
             if (result.ok()) {
                 const auto key = keyOf(target);
                 if (drafts_.size() >= 16 && !drafts_.contains(key)) drafts_.erase(drafts_.begin());
@@ -93,7 +93,7 @@ Result<quint64> TranslatorService::translateDraft(const DraftTranslationTarget &
 
 Result<void> TranslatorService::insertDraft(
         const DraftTranslationTarget &target, ITranslationEditor *editor) {
-    if (!editor || !editor->draftValid(target))
+    if (!editor || target.accountId != settings_->accountId() || !editor->draftValid(target))
         return Result<void>::failure(error(ErrorCode::Permission, "Draft changed"));
     const auto text = drafts_.value(keyOf(target));
     if (text.isEmpty()) return Result<void>::failure(error(ErrorCode::NotFound, "No translation"));
