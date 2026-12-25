@@ -175,7 +175,7 @@ class Window(QMainWindow):
         top,t=box(False,'',(7,0,4,4));self.brand(t);a.addWidget(top)
         self.search=QLineEdit();self.search.setPlaceholderText('Поиск по чатам')
         self.search.addAction(QIcon(icon('search',self.muted)),QLineEdit.LeadingPosition)
-        self.search.setClearButtonEnabled(True);self.search.textChanged.connect(self.render)
+        self.search.setClearButtonEnabled(True);self.search.textChanged.connect(self.render_rows)
         a.addWidget(self.search)
         self.list=QListWidget();self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
@@ -183,8 +183,8 @@ class Window(QMainWindow):
         self.list.itemActivated.connect(lambda i:self.choose(i.data(Qt.UserRole)))
         a.addWidget(self.list,1)
         row,r=box();a.addWidget(row)
-        self.connect=button('Mitaska Connect',self.network,'shield')
-        r.addWidget(self.connect,1);r.addWidget(button('',self.logout,'exit','Выйти из аккаунта'))
+        self.connectBtn=button('Mitaska Connect',self.network,'shield')
+        r.addWidget(self.connectBtn,1);r.addWidget(button('',self.logout,'exit','Выйти из аккаунта'))
         self.main,b=box(True,'canvas',0,0);l.addWidget(self.main,1)
         self.header,self.h=box(False,'header',(24,12,20,12),12);b.addWidget(self.header)
         self.scroll=QScrollArea();self.scroll.setWidgetResizable(True);self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -218,7 +218,7 @@ class Window(QMainWindow):
         if r.get('id') in self.requested and r.get('local',{}).get('is_downloading_completed'):
             self.photos[r['id']]=r['local']['path'];self.dirty=True
             if self.selected and self.auth=='authorizationStateReady':self.heading()
-    def render(self,*args):
+    def render_rows(self,*args):
         if self.auth!='authorizationStateReady':return
         self.dirty=False
         scroll=self.list.verticalScrollBar().value()
@@ -345,7 +345,7 @@ class Window(QMainWindow):
         if self.auth=='authorizationStateReady' and self.selected:
             self.indicator.setText('●  Подключено' if net.ready else '●  Соединение…')
             self.indicator.setStyleSheet('color:#28b690' if net.ready else 'color:#d99848')
-    def event(self,r):
+    def td_event(self,r):
         typ=r['@type'];cb=callbacks.pop(r.get('@extra'),None)
         if cb:cb[0](r)
         if typ=='updateAuthorizationState':self.login(r['authorization_state']['@type'])
@@ -375,7 +375,7 @@ class Window(QMainWindow):
         for _ in range(100):
             r=receive()
             if not r:break
-            self.event(r)
+            self.td_event(r)
         for key,(cb,deadline) in list(callbacks.items()):
             if time.monotonic()>deadline:
                 callbacks.pop(key,None);cb({'@type':'error','message':'Нет ответа. Проверьте соединение.'})
@@ -411,7 +411,7 @@ if test:
     for i,(name,last) in enumerate([('Алиса Левина','Увидимся на набережной!'),('Дизайн • студия','Новые макеты уже в папке'),('Илья Ветров','Как прошла тренировка?'),('Саша Ким','Спасибо за фотографии'),('Планы на выходные','В воскресенье в 10'),('Даша Ли','До завтра!'),('Баскетбол','Кто сегодня на площадке?'),('Избранное','Список книг')],1):
         w.dialogs[i]=dict(title=name,unread_count=i if i in (2,5) else 0,last_message=msg(i,last))
         w.order.append(i)
-    w.choose(1);w.render()
+    w.choose(1);w.render_rows()
     for i,s in enumerate(['Привет! Ты сегодня свободен?','Да, после шести. А что?','Я нашла классное место для съёмки у реки. Там вечером очень красивый свет.','Давай! Захвачу камеру. Во сколько встречаемся?','В 18:30 у выхода из метро?','Отлично, буду там.','Увидимся на набережной!'],1):
         w.messages[i]=msg(i,s,i%2==0)
     w.draw(True);snap('dark');w.toggle();snap('light')
@@ -424,5 +424,5 @@ if test:
     Path('smoke.ok').write_text('OK')
     sys.exit(0)
 send('getOption',name='version')
-every(50,w.pump);every(700,lambda:w.render() if w.dirty else None);every(20000,w.load)
+every(50,w.pump);every(700,lambda:w.render_rows() if w.dirty else None);every(20000,w.load)
 sys.exit(app.exec())
