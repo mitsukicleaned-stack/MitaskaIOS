@@ -6,6 +6,7 @@
 #include "../history/HistoryBridge.h"
 #include "../history/RecordingWidget.h"
 #include <QtWidgets>
+#include "Navigation.h"
 #include "Storage.h"
 namespace MitaskaDesktop {
 namespace {
@@ -19,6 +20,7 @@ struct Runtime : IMitaskaHost {
     std::shared_ptr<HistoryPort> port=std::make_shared<HistoryPort>();
     MitaskaCore core{&storage,this};
     QuickReplyService replies{&core.settings()};
+    Navigation navigation{&core.settings()};
     ActivityTracker activity;
     RecordingTracker recording;
     TimeService clock;
@@ -30,6 +32,7 @@ struct Runtime : IMitaskaHost {
         if(!registerMitaskaModules(core).ok()||!registerExtensions(core).ok()||
            !registerHistory(core,port).ok()||!core.initialize().ok()||!core.unlockAccount(account).ok()) return false;
         replies.reload();
+        navigation.load();
         prefs=core.settings().value(SettingScope::Account,"nativeChats").toObject();
         activity.setActive(true);
         recording.setActive(true);
@@ -95,6 +98,7 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert) {
     search->setPlaceholderText("Поиск шаблонов");
     v->addWidget(search);
     auto list=new QListWidget;
+    list->setObjectName("quick-reply-list");
     v->addWidget(list);
     auto refill=[&r,list,search]{
         list->clear();
@@ -190,6 +194,23 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert) {
             info->setText("Сохранено. История очищается при блокировке.");
         });
     }
+    if (!insert) r.navigation.jump={};
+    r.navigation.attach(d,tabs,layout);
     d->show();
 }
+}
+void MitaskaDesktop::navigate(quint64 id,quint64 window,quint64 peer,QString name,int kind,qint64 message,
+        std::function<bool(quint64,qint64,bool)> jump){
+    if(!runtime||runtime->account!=QString::number(id)||runtime->panel)return;
+    auto &n=runtime->navigation;
+    auto key=QString::number(window);
+    auto chat=QString::number(peer);
+    if(n.window==key && n.point.chat!=chat && n.point.message>0 && n.point!=n.lastJump)
+        n.rewind.leave(key,n.point);
+    n.lastJump={};
+    n.window=key;n.point={runtime->account,chat,{},message,0};
+    n.jump=std::move(jump);
+    ChatSnapshot item{runtime->account,chat,name,static_cast<ChatKind>(kind)};
+    item.order=QDateTime::currentMSecsSinceEpoch();
+    n.folders.upsert(item);
 }
