@@ -60,7 +60,7 @@ private:
 
     void trim(const QString &key);
 
-    SettingsMap m_settings;
+    QHash<QString, SettingsMap> m_settings;
     QHash<QString, EventMap> m_events;
 };
 
