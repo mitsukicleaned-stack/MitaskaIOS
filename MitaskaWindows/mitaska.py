@@ -89,6 +89,9 @@ class Window(QMainWindow):
         self.dark=not (home/'light').exists()
         self.auth='';self.selected=0;self.dialogs={};self.order=[];self.messages={};self.users={};self.photos={};self.requested=set();self.drafts={}
         self.closing=False;self.start=False;self.dirty=False
+        self.reflow=QTimer(self)
+        self.reflow.setSingleShot(True)
+        self.reflow.timeout.connect(self.draw)
         self.theme()
         self.statusBar().setSizeGripEnabled(False);self.statusBar().hide()
         self.login('authorizationStateWaitPhoneNumber' if test else 'starting')
@@ -147,7 +150,7 @@ class Window(QMainWindow):
             send('setTdlibParameters',self.err,database_directory=str(home/'db'),files_directory=str(home/'files'),use_file_database=True,use_message_database=True,use_chat_info_database=True,api_id=int(config['id']),api_hash=config['hash'],system_language_code='ru',device_model='PC',system_version=platform.release(),application_version='0.2')
             return
         if s=='authorizationStateReady':
-            self.start=True;self.chats();return
+            self.start=True;self.selected=0;self.chats();return
         body,l=box(True,'canvas');self.setCentralWidget(body)
         card,c=box(True,'card',34,16);card.setFixedWidth(425);l.addWidget(card,0,Qt.AlignCenter)
         row,h=box();self.brand(h);c.addWidget(row);c.addSpacing(14)
@@ -235,7 +238,7 @@ class Window(QMainWindow):
             col,v=box(True,'',0,4);h.addWidget(col,1)
             for j,(text,right) in enumerate([(name,clock(m) if m else ''),(('Вы · ' if m.get('is_outgoing') else '')+describe(m),str(d.get('unread_count') or ''))]):
                 line,r=box();v.addWidget(line)
-                x=label('','sub' if j else 'title');x.setText(x.fontMetrics().elidedText(text.replace('\n',' '),Qt.ElideRight,161 if right else 209))
+                x=label('','sub' if j else 'title');x.ensurePolished();x.setText(x.fontMetrics().elidedText(text.replace('\n',' '),Qt.ElideRight,161 if right else 209))
                 r.addWidget(x,1)
                 if right:r.addWidget(label(right,'badge' if j else 'stamp'))
             self.list.setItemWidget(item,row)
@@ -291,7 +294,8 @@ class Window(QMainWindow):
                 v.addWidget(label(name,'sender'))
             text=label(describe(m));text.setTextInteractionFlags(Qt.TextSelectableByMouse|Qt.TextSelectableByKeyboard)
             text.setWordWrap(True)
-            width=min(limit-28,max(75,max((text.fontMetrics().horizontalAdvance(part) for part in text.text().splitlines()),default=75)+6))
+            text.ensurePolished()
+            width=min(limit-28,max(75,max((text.fontMetrics().horizontalAdvance(part) for part in text.text().splitlines()),default=75)+15))
             text.setFixedWidth(width)
             v.addWidget(text)
             stamp=datetime.fromtimestamp(m['date']).strftime('%H:%M')
@@ -354,7 +358,7 @@ class Window(QMainWindow):
             net.ready=r['state']['@type']=='connectionStateReady';self.status()
         elif typ=='updateFile':self.file(r['file'])
         elif typ=='updateUser':
-            user=r['user'];self.users[user['id']]=(user['first_name']+' '+user['last_name']).strip()
+            user=r['user'];self.users[user['id']]=(user.get('first_name','')+' '+user.get('last_name','')).strip()
         elif typ=='updateNewChat':
             self.dialogs[r['chat']['id']]=r['chat'];self.dirty=True
         elif typ in ('updateChatTitle','updateChatLastMessage','updateChatReadInbox','updateChatPhoto'):
@@ -380,6 +384,9 @@ class Window(QMainWindow):
             if time.monotonic()>deadline:
                 callbacks.pop(key,None);cb({'@type':'error','message':'Нет ответа. Проверьте соединение.'})
         if self.start and not self.closing:net.tick()
+    def resizeEvent(self,e):
+        super().resizeEvent(e)
+        if hasattr(self,'reflow') and self.selected:self.reflow.start(160)
     def closeEvent(self,e):
         if test:return
         e.ignore()
@@ -401,6 +408,7 @@ if test:
         x=tdjson.td_receive(.1)
         if x and json.loads(x).get('@type')=='optionValueString':break
     else:raise RuntimeError('TDLib')
+    icon('mark',size=128,logo=True).save('mitaska.ico','ICO')
     def snap(name):
         for _ in range(5):app.processEvents()
         assert w.grab().save(name+'.png')
