@@ -1,4 +1,5 @@
 #include "ChatArchiveService.h"
+#include <QPointer>
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -416,7 +417,8 @@ void ChatArchiveService::requestPage(const QString &jobId) {
         job.chatKey,
         cursor,
         100,
-        [this, jobId, cursor, cursorProperty](const ArchiveHistoryPage &page) {
+        [this, guard = QPointer<ChatArchiveService>(this), jobId, cursor, cursorProperty](const ArchiveHistoryPage &page) {
+            if (!guard) return;
             const auto currentJob = m_jobs.constFind(jobId);
             if (currentJob == m_jobs.cend()) {
                 return;
