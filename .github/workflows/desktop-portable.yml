@@ -15,15 +15,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          $releases=Invoke-RestMethod 'https://api.github.com/repos/telegramdesktop/tdesktop/releases?per_page=15'
-          $a=$releases | Where-Object { !$_.prerelease } | ForEach-Object { $_.assets } | Where-Object { $_.name -match '^tportable-x64[.].*[.]zip$' } | Select-Object -First 1
-          $url=$a.browser_download_url
-          Write-Host $url
-          if (!$url -or !$url.StartsWith('https://github.com/telegramdesktop/tdesktop/releases/download/')) {throw 'No portable asset'}
-          curl.exe -fLsS --retry 2 -o portable.zip $url
+          $url='https://telegram.org/dl/desktop/win64_portable'
+          curl.exe -fLsS --retry 2 --proto '=https' --proto-redir '=https' -o portable.zip -w '%{url_effective}' $url | Out-File origin.txt -Encoding ascii
+          Get-Content origin.txt
           if ($LASTEXITCODE) {throw 'Download failed'}
-          if ($a.digest -and ("sha256:"+(Get-FileHash portable.zip).Hash) -ne $a.digest) {throw 'Checksum mismatch'}
-          $url | Out-File origin.txt -Encoding ascii
           Expand-Archive portable.zip extracted
           $exe=(Get-ChildItem extracted -Filter Telegram.exe -Recurse | Select-Object -First 1).FullName
           $sig=Get-AuthenticodeSignature $exe
