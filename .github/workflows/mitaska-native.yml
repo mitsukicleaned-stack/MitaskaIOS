@@ -59,6 +59,12 @@ jobs:
           submodules: recursive
           path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
 
+      - name: Fetch Mitaska sources at this revision
+        uses: actions/checkout@v4
+        with:
+          path: bridge
+          persist-credentials: false
+          sparse-checkout: MitaskaDesktop
       - name: First set up.
         shell: bash
         run: |
@@ -97,6 +103,8 @@ jobs:
           replace("core/proxy_rotation_manager.cpp","const auto result = App().domain().maybeProductionAccount();\n\tExpects(result != nullptr);\n\treturn result;","const auto ready = productionAccounts();\n    Expects(!ready.empty());\n    return ready.front();")
           replace("core/proxy_rotation_manager.cpp","kProxyRotationCheckInterval = 2 * crl::time(1000)","kProxyRotationCheckInterval = crl::time(400)")
           replace("core/proxy_rotation_manager.cpp","kProxyRotationCheckLifetime = 20 * crl::time(1000)","kProxyRotationCheckLifetime = 8 * crl::time(1000)")
+      - name: Integrate Mitaska modules into Desktop
+        run: python bridge\MitaskaDesktop\native\apply.py "%TBUILD%\%REPO_NAME%"
       - uses: Eden-CI/msvc-dev-cmd@master
         name: Native Tools Command Prompt.
         with:
@@ -197,8 +205,8 @@ jobs:
         run: |
           set OUT=%TBUILD%\%REPO_NAME%\out\Debug
           mkdir artifact
-          move %OUT%\Telegram.exe artifact/
-          if not exist artifact\Telegram.exe exit /b 1
+          move %OUT%\Telegram.exe artifact\Mitaska.exe
+          if not exist artifact\Mitaska.exe exit /b 1
       - uses: actions/upload-artifact@v7
         name: Upload artifact.
         if: (env.UPLOAD_ARTIFACT == 'true') || (github.ref == 'refs/heads/nightly')
