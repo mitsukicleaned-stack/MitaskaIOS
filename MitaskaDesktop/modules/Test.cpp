@@ -1,3 +1,4 @@
+#include "Translator.h"
 #include "SmartFolders.h"
 #include <QCoreApplication>
 using namespace Mitaska;
@@ -8,6 +9,22 @@ struct Memory : ISettingsStorage {
  Result<void> remove(const QString& k) override {data.remove(k);return Result<void>::success();}
 };
 #define CHECK(x) do { if(!(x)) return __LINE__; } while(false)
+struct Provider : ITranslationProvider {
+ Callback cb;
+ QString id() const override {return "mock";}
+ int privacyNoticeVersion() const override {return 1;}
+ bool remote() const override {return false;}
+ void translate(quint64,const QString&,const QString&,const QString&,Callback f) override {cb=std::move(f);}
+ void cancel(quint64) override {}
+};
+struct Editor : ITranslationEditor {
+ bool incomingValid(const IncomingMessageKey&) const override{return true;}
+ bool draftValid(const DraftTranslationTarget&) const override{return true;}
+ void showIncoming(const IncomingMessageKey&,const QString&) override {}
+ void showOriginal(const IncomingMessageKey&) override {}
+ void showDraftTranslation(const DraftTranslationTarget&,const QString&) override {}
+ Result<void> insertTranslatedDraft(const DraftTranslationTarget&,const QString&) override {return Result<void>::success();}
+};
 int main(int argc,char **argv){
  QCoreApplication app(argc,argv);
  Memory mem; IMitaskaHost host; MitaskaCore core(&mem,&host);
@@ -25,5 +42,21 @@ int main(int argc,char **argv){
  CHECK(f.count("builtin.private")==5000);
  f.reset("B",{}); f.upsert({"A","1","old"});
  CHECK(f.count("builtin.private")==0);
+ Provider p;
+ Editor editor;
+ DraftTranslationTarget d{"B","peer","topic",1};
+ {
+  TranslatorService t(&core.settings());
+  { Editor temp; CHECK(t.translateDraft(d,"text","ru",&p,&temp).ok()); }
+  p.cb(1,Result<QString>::success("late"));
+  CHECK(!t.insertDraft(d,&editor).ok());
+  CHECK(t.translateDraft(d,"text","ru",&p,&editor).ok());
+  p.cb(2,Result<QString>::success("translated"));
+  CHECK(t.insertDraft(d,&editor).ok());
+  ++d.draftRevision;
+  CHECK(!t.insertDraft(d,&editor).ok());
+  CHECK(t.translateDraft(d,"new","ru",&p,&editor).ok());
+ }
+ p.cb(3,Result<QString>::success("after close"));
  core.logout();
 }
