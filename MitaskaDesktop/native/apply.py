@@ -133,3 +133,15 @@ foreach(lib mitaska_native mitaska_modules mitaska_history mitaska_extensions)
   target_compile_definitions(${lib} PRIVATE NOMINMAX)
 endforeach()
 """)
+with (root/'Mitaska/modules/CMakeLists.txt').open('a') as f:
+    f.write("""
+# Rely on Desktop's patched static Qt libraries for the final link.
+foreach(lib mitaska_native mitaska_history mitaska_extensions)
+  target_link_libraries(${lib} PRIVATE Qt6::Widgets)
+  target_compile_features(${lib} PRIVATE cxx_std_20)
+  set_property(TARGET ${lib} PROPERTY INTERFACE_LINK_LIBRARIES "")
+endforeach()
+set_property(TARGET mitaska_modules PROPERTY INTERFACE_LINK_LIBRARIES "")
+""")
+with (root/'CMakeLists.txt').open('a') as f:
+    f.write("target_link_libraries(Telegram PRIVATE mitaska_history mitaska_extensions mitaska_modules crypt32)\n")
