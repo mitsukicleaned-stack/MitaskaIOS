@@ -37,9 +37,9 @@ public:
             if (!data.isEmpty()) next->importSettings(account,data);
             if (!next->start(account,&reason)) return Result<void>::failure(error(ErrorCode::State,reason));
         } else {
+            next->start();
             if (!data.isEmpty() && !next->importSettings(account,data,&reason))
                 return Result<void>::failure(error(ErrorCode::Validation,reason));
-            next->start();
         }
         instance = std::move(next);
         return Result<void>::success();
