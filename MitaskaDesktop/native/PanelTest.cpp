@@ -25,6 +25,12 @@ int main(int argc,char **argv) {
     MitaskaDesktop::open(123,42,[&](QString s){inserted=s;});
     QPointer<QDialog> dialog=runtime->panel;
     VERIFY(dialog);
+    auto click=[&](QString title){
+        for(auto button:dialog->findChildren<QPushButton*>())
+            if(button->text()==title){button->click();return true;}
+        return false;
+    };
+
     VERIFY(click("Отключить уведомления на 25 минут"));
     VERIFY(inFocus(123) && !inFocus(124));
     const auto stamp=QDateTime::currentSecsSinceEpoch();
@@ -36,11 +42,6 @@ int main(int argc,char **argv) {
     deleted(123,42,2);
     VERIFY(runtime->local.archive.messages("123","42").size()==1);
     VERIFY(runtime->local.removed.deletedMessages("123").size()==1);
-    auto click=[&](QString title){
-        for(auto button:dialog->findChildren<QPushButton*>())
-            if(button->text()==title){button->click();return true;}
-        return false;
-    };
     VERIFY(click("Добавить закладку"));
     VERIFY(runtime->navigation.marks.list().size()==1);
     VERIFY(runtime->navigation.folders.count("builtin.private")==1);
