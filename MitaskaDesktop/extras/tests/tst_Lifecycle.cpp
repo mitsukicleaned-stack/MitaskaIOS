@@ -7,7 +7,7 @@ struct Memory : ISettingsStorage {
  Result<void> write(const QString& k,const QByteArray& b) override {data[k]=b;return Result<void>::success();}
  Result<void> remove(const QString& k) override {data.remove(k);return Result<void>::success();}
 };
-#define CHECK(x) do { if(!(x)) return __LINE__; } while(false)
+#define CHECK(x) do { if(!(x)) { qWarning("Failed at %d",__LINE__); return __LINE__; } } while(false)
 int main(int argc,char **argv){
  QCoreApplication app(argc,argv);
  Memory storage; IMitaskaHost host; MitaskaCore core(&storage,&host);
