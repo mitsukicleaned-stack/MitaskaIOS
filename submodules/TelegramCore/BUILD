@@ -33,6 +33,7 @@ swift_library(
         "//submodules/Utils/RangeSet:RangeSet",
         "//submodules/Utils/DarwinDirStat",
         "//submodules/Emoji",
+        "//MitaskaProxyEngine:MitaskaProxyEngine",
         "//submodules/TelegramCore/FlatBuffers",
         "//submodules/TelegramCore/FlatSerialization",
         "//submodules/MurMurHash32",
@@ -54,6 +55,7 @@ swift_library(
     ],
     deps = [
         ":TelegramCore",
+        "//MitaskaProxyEngine:MitaskaProxyEngine",
         # The Lean model server (SyncCore/Model/), for ServerModelDifferentialTests.
         "//submodules/TelegramCore/SyncCore:LeanSyncCoreC",
         "//submodules/TelegramCore/SyncCore:LeanSyncModelC",

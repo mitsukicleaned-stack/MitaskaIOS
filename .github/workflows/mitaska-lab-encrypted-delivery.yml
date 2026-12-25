@@ -1,0 +1,136 @@
+name: Mitaska Lab encrypted private delivery
+on:
+  push:
+    branches: ["feature/mitaska-proxy-engine"]
+    paths:
+      - ".github/workflows/mitaska-lab-encrypted-delivery.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: mitaska-lab-delivery-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-encrypted-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: MitaskaAndroid
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Test and package production Kotlin core
+        run: gradle --no-daemon -p MitaskaAndroid :core:test :core:jar
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Telegram-Android
+          ref: 4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7
+          path: telegram-android
+          submodules: recursive
+          persist-credentials: false
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018 cmake;3.22.1'
+      - name: Prepare the pinned client with Telegram's limited sample identity
+        env:
+          MITASKA_USE_UPSTREAM_SAMPLE: "1"
+        run: |
+          python3 MitaskaAndroid/telegram-integration/prepare_upstream.py telegram-android MitaskaAndroid/core/build/libs/core.jar
+          python3 MitaskaAndroid/telegram-integration/configure_phone_build.py telegram-android MitaskaAndroid/test-stand/app/src/main/java/com/mitaska/teststand/MainActivity.kt
+          test "$(cat telegram-android/mitaska-build-mode.txt)" = sample-test
+          grep -q 'const val LAB_POOL = true' telegram-android/TMessagesProj/src/main/java/org/telegram/messenger/mitaska/MitaskaBuildConfiguration.kt
+          test "$(grep -c '^https://t.me/proxy?' telegram-android/TMessagesProj/src/main/assets/mitaska_seed.txt)" -ge 100
+          keytool -genkeypair -noprompt -storetype JKS -keyalg RSA -keysize 2048 -validity 3650 -alias androidkey -storepass android -keypass android -dname "CN=Mitaska Internal Debug" -keystore telegram-android/TMessagesProj/config/mitaska-debug.keystore
+      - name: Verify upstream ARM64 precompiled dependencies
+        id: prebuild
+        working-directory: telegram-android/TMessagesProj/jni/prebuild
+        run: |
+          missing=false
+          for lib in avutil avformat avcodec swresample swscale crypto ssl vpx dav1d opus tde2e tdutils tgrust sqlite; do
+            test -s "lib/arm64-v8a/lib${lib}.a" || missing=true
+          done
+          echo "missing=$missing" >> "$GITHUB_OUTPUT"
+          df -h .
+      - name: Build missing pinned native archives
+        if: steps.prebuild.outputs.missing == 'true'
+        working-directory: telegram-android/TMessagesProj/jni/prebuild
+        env:
+          ABIS: arm64-v8a
+          JOBS: "4"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nasm yasm meson ninja-build pkg-config
+          bash ./build_all.sh
+      - name: Assemble real Android client with ARM64 native libraries
+        working-directory: telegram-android
+        run: bash ./gradlew --no-daemon --max-workers=2 :TMessagesProj_AppStandalone:assembleAfatDebug
+      - name: Verify and encrypt internal sample build
+        run: |
+          mapfile -t APK < <(find telegram-android/TMessagesProj_AppStandalone/build/outputs -name '*.apk' -type f)
+          test "${#APK[@]}" -eq 1
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify --verbose "${APK[0]}"
+          "$tools/aapt" dump badging "${APK[0]}" > lab-badging.txt
+          grep -F "package: name='com.mitaska.client.lab.web'" lab-badging.txt
+          grep -F "launchable-activity: name='org.telegram.messenger.mitaska.MitaskaPhoneEntry'" lab-badging.txt
+          "$tools/aapt" dump permissions "${APK[0]}" | grep -F 'android.permission.INTERNET'
+          unzip -p "${APK[0]}" assets/mitaska_seed.txt | cmp - MitaskaAndroid/telegram-integration/mitaska_seed.txt
+          python3 - "${APK[0]}" <<'PY'
+          from zipfile import ZipFile
+          import sys
+          with ZipFile(sys.argv[1]) as z:
+              libs = [n for n in z.namelist() if n.startswith("lib/arm64-v8a/")]
+              assert any("libtmessages" in n for n in libs), libs
+              assert any("libtwidget" in n for n in libs), libs
+          PY
+          mkdir -p lab-delivery
+          cat > delivery-recipient.pem <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEMzCCApugAwIBAgIUGPL70Db9DpkKzvbILCv4CXki5JswDQYJKoZIhvcNAQEL
+          BQAwKTEnMCUGA1UEAwweTWl0YXNrYSBMYWIgb25lLWJ1aWxkIGRlbGl2ZXJ5MB4X
+          DTI2MTIyMzExMDUyMFoXDTI3MDEyMjExMDUyMFowKTEnMCUGA1UEAwweTWl0YXNr
+          YSBMYWIgb25lLWJ1aWxkIGRlbGl2ZXJ5MIIBojANBgkqhkiG9w0BAQEFAAOCAY8A
+          MIIBigKCAYEAmMn55vDhZJThxhaUaIoQe8RySFiUtf+22J+MKDnYNA5zzmnuFhYQ
+          YwVAnj2XTanzzl0Y/P4XaydHTnienhl8ReoQRqxcpjAsu/9HdssBYmX/QzRLEfrH
+          xnMfTnisVhTw4d8EpHYicIuYAgcpiDEVpiRAddbWcrJ8b5wjR8IDwScGWyTlEwy5
+          PZUTzmlkgwIISadf4pjqcnns6dQQF3SPWf3sjKZvYwoQuVS3ZRanPd8p+l0z1T7H
+          QOAu1ZEdozGE4UULFRVcTYeGoovFWjL779Pw9Kh8EPE7xWNzc2CXq7lBuFm5Qy7C
+          M1UvY4WLgkgA+gU5KVExcXYhd+TSucXBS/aMj3Di4euJ09ujUNchQJbQ3Drb3v/3
+          kqGH7h/kySb7/O4jlUscqZzfpK0Y/aqyAOliHna4GAnhKb8RO5+86/mRjvvJm/94
+          3f/FY/sO3EgiSWicRgantbfAY4bi6TUxx6ObNZePjZk2juq/EHKiL1WAsPciQfJ5
+          NWXm3Ev2Pzm7AgMBAAGjUzBRMB0GA1UdDgQWBBR+yvLReueL9mbiz9/TlcUTZCWh
+          ozAfBgNVHSMEGDAWgBR+yvLReueL9mbiz9/TlcUTZCWhozAPBgNVHRMBAf8EBTAD
+          AQH/MA0GCSqGSIb3DQEBCwUAA4IBgQAg9okC78YNQCCRH7WJDQiWYRr5Lf9t+oxo
+          NvTLvS4ZanHpMyvFoaOiUq59VHek5FaGKm7V+KIQXfywYp9PT+0MOzBzWEGTaR57
+          /rhFBn6tHG0JJS6tXSAUTCR6gCr6ZG8H4Ezpfpy/Uu9cZdGfUMcmgidK4SeiBC6a
+          CZD11KCHq02ZBxFQeHTtZlZX+GXZKdGo5N2POpmri+SkrS6QK5t4A+ndza+jNysU
+          f3jX4ebiSKvpS69cCEOIZv19UJtOgPZ10ONUWXsuKEwtnq6fdOO7P6R11S5Ws9pG
+          LwodeQTcYInmbZMwqjxG7+9caHAyz6eMm6lbmTiYUCM/LFxcBJFQkTLMPaMfkQhI
+          1bT9LolKKi32gzJk0vhhxfJ/eWIKj7kWyx66RpcWPZoC0Gz5lNp4+0Irl6zjKWo/
+          JNInKVfSamgd96y0ni97B9d46GYAk/wPW3RE1PUkAuqY9NFsKkNvgOT30sysXNrA
+          jYTmM8kPm4PlmWV5tKCV+H41WvIfAGc=
+          -----END CERTIFICATE-----
+          CERT
+          test "$(openssl x509 -in delivery-recipient.pem -noout -fingerprint -sha256 | cut -d= -f2)" = "EF:95:7A:78:0C:1F:A4:55:D3:3D:C5:70:C5:71:FE:AE:95:08:39:9D:E6:BA:B0:C8:3D:36:7C:74:35:11:13:4F"
+          openssl cms -encrypt -binary -aes-256-gcm -in "${APK[0]}" -out lab-delivery/Mitaska-Lab.apk.cms -outform DER -recip delivery-recipient.pem -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          test -s lab-delivery/Mitaska-Lab.apk.cms
+          sha256sum "${APK[0]}" | awk '{print $1 "  Mitaska-Lab.apk"}' > lab-delivery/APK-SHA256SUMS
+          rm -f "${APK[0]}"
+          test "$(find lab-delivery -type f | wc -l)" -eq 2
+          echo "Only authenticated ciphertext and APK digest will be uploaded."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mitaska-Lab-encrypted-owner-delivery
+          path: lab-delivery/
+          if-no-files-found: error
+          retention-days: 3
+

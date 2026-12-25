@@ -1,0 +1,230 @@
+# Derived from telegramdesktop/tdesktop v7.5.4 win.yml (GPL-3.0)
+name: Mitaska native desktop x64
+on:
+  push:
+    branches: [feature/mitaska-proxy-engine]
+    paths: ['.github/workflows/mitaska-native.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 350
+    strategy:
+      matrix:
+        arch: [x64]
+        generator: ["Ninja Multi-Config"]
+    env:
+      UPLOAD_ARTIFACT: "true"
+      ONLY_CACHE: "false"
+      PREPARE_PATH: "Telegram/build/prepare/prepare.py"
+
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - name: Clean up preinstalled software.
+        shell: pwsh
+        run: |
+          $before = (Get-PSDrive C).Free / 1GB
+          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
+          wsl --shutdown 2> $null
+          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "C:\ghcup", "C:\cabal", "C:\Program Files\LLVM", "C:\vcpkg", "C:\tools\kotlinc", "C:\tools\php", "C:\tools\Apache24", "C:\tools\nginx-*", "C:\selenium", "C:\SeleniumWebDrivers", "C:\Program Files\R", "C:\Program Files (x86)\R", "C:\rtools*", "C:\Program Files\Google\Chrome*", "C:\Program Files (x86)\Google\Chrome*", "C:\Program Files\Mozilla Firefox*", "C:\ProgramData\Package Cache" -Recurse -Force -ErrorAction SilentlyContinue
+          # The _Instances registry is how vswhere finds Visual Studio.
+          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\NuGet* -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host ('{0:N1} GB -> {1:N1} GB free' -f $before, ((Get-PSDrive C).Free / 1GB))
+          exit 0
+
+      - name: Prepare directories.
+        run: |
+          mkdir %userprofile%\TBuild\Libraries
+          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries${{ matrix.arch == 'x64' && '\win64' || '' }}>>%GITHUB_ENV%
+
+      - name: Get repository name.
+        shell: bash
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
+
+      - name: Clone.
+        uses: actions/checkout@v7
+        with:
+          repository: telegramdesktop/tdesktop
+          ref: be80088b699f1e9e3f1a1c1f9cc7302d97978441
+          persist-credentials: false
+          submodules: recursive
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+
+      - name: Fetch Mitaska sources at this revision
+        uses: actions/checkout@v4
+        with:
+          path: bridge
+          persist-credentials: false
+          sparse-checkout: MitaskaDesktop
+      - name: First set up.
+        shell: bash
+        run: |
+          DOCPATH=$TBUILD/$REPO_NAME/docs/building-win.md
+          SDK="$(grep "SDK version" $DOCPATH | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/')"
+          echo "SDK=$SDK" >> $GITHUB_ENV
+
+          sed -i '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/${_Zi}//' "$PROGRAMFILES"/CMake/share/cmake*/Modules/Platform/Windows-MSVC.cmake
+
+          echo "$(sha256sum $TBUILD/$REPO_NAME/$PREPARE_PATH | awk '{ print $1 }')" >> CACHE_KEY.txt
+          echo "$SDK" >> CACHE_KEY.txt
+          echo "CACHE_KEY=$(sha256sum CACHE_KEY.txt | awk '{ print $1 }')" >> $GITHUB_ENV
+
+          echo "Configurate git for cherry-picks."
+          git config --global user.email "you@example.com"
+          git config --global user.name "Sample"
+
+      - name: Isolate Mitaska identity and use portable data
+        shell: python
+        run: |
+          import os, pathlib
+          source = pathlib.Path(os.environ['TBUILD']) / os.environ['REPO_NAME'] / 'Telegram/SourceFiles'
+          def replace(path, old, new):
+              target = source / path
+              data = target.read_text(encoding='utf8')
+              assert data.count(old)==1
+              target.write_text(data.replace(old,new),encoding='utf8')
+          replace('core/version.h','"Telegram Desktop"_cs','"Mitaska Desktop"_cs')
+          replace('core/version.h','53F49750-6209-4FBF-9CA8-7A333C87D1ED','54F4EB28-1D5F-4FBC-9F9C-ED3738F96272')
+          replace('config.h','87A94AB0-E370-4cde-98D3-ACC110C5967D','3053944E-3503-44D3-A8EE-F6282F0A20CD')
+          replace('core/launcher.cpp','_customWorkingDir = parseResult.value("-workdir", {}).join(QString());','_customWorkingDir = QDir::homePath() + QStringLiteral("/AppData/Local/Mitaska/Desktop");\n\tQDir().mkpath(_customWorkingDir);')
+          replace("core/application.cpp","refreshGlobalProxy(); // Depends on app settings being read.","// Mitaska Connect: initialize only a fresh profile, before domain startup.\n    auto &connectSettings = settings().proxy();\n    if (!Local::oldSettingsVersion() && connectSettings.isSystem()\n            && connectSettings.list().empty()) {\n        struct Seed { const char *host; uint32 port; const char *secret; };\n        static constexpr Seed seeds[] = {\n{\"87.248.129.190\", 443, \"ee1603010200010001fc030386e24c3add626973636f7474692e79656b74616e65742e636f6d\"},\n{\"212.147.241.136\", 443, \"eeed0542373d8297f689458ff7dd1a4ba87777772e636c6f7564666c6172652e636f6d\"},\n{\"5.231.223.143\", 443, \"ee148b1a33caf4cee0db22e25afc3fe94664652d6369782e6e6574\"},\n{\"43.201.116.188\", 443, \"ee39d6ba5870ff4ed3c12fe8d884ffd7a2617a7572652e6d6963726f736f66742e636f6d\"},\n{\"87.248.129.221\", 443, \"ee1603010200010001fc030386e24c3add626973636f7474692e79656b74616e65742e636f6d\"},\n{\"87.248.129.201\", 443, \"ee1603010200010001fc030386e24c3add626973636f7474692e79656b74616e65742e636f6d\"},\n{\"85.133.199.132\", 8443, \"104462821249bd7ac519130220c25d09\"},\n{\"91.107.150.42\", 8443, \"79e344818749bd7ac519130220c25d09\"},\n{\"95.179.255.101\", 443, \"ee7a6047adf345e77b0fcb75c92485211a7777772e6d6f7a696c6c612e6f7267\"},\n{\"37.114.37.93\", 443, \"ee100bf723c989ac93cf96a44e108fe87e6769746875622e636f6d\"},\n{\"139.162.185.240\", 443, \"ee0c19d0d9e710accc359cdc2b1b3939ef3133392d3136322d3138352d3234302e6261636b6e616d652e696f\"},\n{\"31.77.57.248\", 443, \"ee68e32015794244550fdc96f22d6f8fd07777772e6d6963726f736f66742e636f6d\"},\n{\"146.103.57.52\", 443, \"ee3f3029ccbc44a2e45ed7c195017c1dae617a7572652e6d6963726f736f66742e636f6d\"},\n{\"147.45.70.237\", 2096, \"ee33cdb03911ca68a03e4ad2786106ec366170617261742e636f6d\"},\n{\"146.103.41.211\", 443, \"ee89b909cdd8c084a1c43921dc9ee18986636c6f7564666c6172652e636f6d\"},\n{\"194.146.12.253\", 8443, \"ee4cdc677c2048afa846136f4a70c05e827777772e6461726b646570742e73746f7265\"},\n{\"45.67.217.181\", 443, \"ee3b9d9072bf6fde24084b8f73fc2a13c97777772e636c6f7564666c6172652e636f6d\"},\n{\"166.0.28.182\", 443, \"ee91c2a0aabb2de7154e28b743607b92b074672e64616e766f726b2e7375\"},\n{\"13.140.208.52\", 8443, \"eef84c24eeb7071949f2322e46382f702c636c6f7564666c6172652e636f6d\"},\n{\"91.107.130.215\", 443, \"eee3392db8a0fd2fe0b5ffac1bcfc15ca06662692d70616e656c2e636c6f636c6f75642e6376\"},\n{\"79.137.196.223\", 443, \"eeee525b778775d1c3b1e2beb8af08e2017777772e636c6f7564666c6172652e636f6d\"},\n{\"85.17.89.193\", 443, \"ee76f6583e6b509d946c56287a9ca59dc362726f7773696e672e79616e6465782e636f6d\"},\n{\"213.165.53.205\", 443, \"ee53bbb5eadd2ef94a2d871c1f89be3a0a63646e332e7374617469632d63646e2e6e6574\"},\n{\"78.18.40.33\", 443, \"ee0c6d42c1302b71df389fac1cd73ed31962696c6c732e6b65726e656c6d616e616765722e636f6d\"},\n{\"217.138.215.102\", 443, \"ee8357954a3df5c26e32a7b8a7978c3f107777772e636974696c696e6b2e7275\"},\n{\"85.93.6.151\", 443, \"eebaed438d54fe5055290134740fe38b467777772e6769746875622e636f6d\"},\n{\"190.2.144.63\", 443, \"eea3c15217ac9f487f3a9c2a1cab661ebb7777772e676f6f676c652e636f6d\"},\n{\"51.158.213.119\", 443, \"ee2a4905e52c0b5fa1b009ec835de0e9b6616d73322e746c67666173742e636f6d\"},\n{\"82.39.154.188\", 8880, \"eef706629a776e7fda0a10e5cceaecb5007777772e676f6f676c652e636f6d\"},\n{\"87.248.129.186\", 443, \"ee1603010200010001fc030386e24c3add626973636f7474692e79656b74616e65742e636f6d\"},\n{\"2.27.12.116\", 443, \"ee19130c695cf699d93f5a31ecf380d4426d742e736b6f746f62617a2e7275\"},\n{\"156.9.34.65\", 443, \"eecaab8aa7d969dbdb8a28fd187e52e26c312e66697870726963652e6f6e6c696e65\"},\n        };\n        for (const auto &seed : seeds) {\n            MTP::ProxyData endpoint;\n            endpoint.type = MTP::ProxyData::Type::Mtproto;\n            endpoint.host = QString::fromLatin1(seed.host);\n            endpoint.port = seed.port;\n            endpoint.password = QString::fromLatin1(seed.secret);\n            if (endpoint.valid()) connectSettings.addToList(endpoint);\n        }\n        if (!connectSettings.list().empty()) {\n            connectSettings.setSelected(connectSettings.list().front());\n            connectSettings.setSettings(MTP::ProxyData::Settings::Enabled);\n            connectSettings.setProxyRotationEnabled(true);\n            connectSettings.setProxyRotationTimeout(5);\n            saveSettingsDelayed();\n        }\n    }\n    refreshGlobalProxy();")
+          replace("main/main_account.h","[[nodiscard]] MTP::Instance &mtp() const {","[[nodiscard]] bool mitaskaMtpReady() const { return _mtp != nullptr; }\n    [[nodiscard]] MTP::Instance &mtp() const {")
+          replace("core/application.cpp","const auto state = _domain->start(QByteArray());","const auto state = _domain->start(QByteArray());\n    if (state == Storage::StartResult::Success) proxyRotationSettingsChanged();")
+          replace("core/proxy_rotation_manager.cpp","!account->sessionExists() || account->mtp().isTestMode()","!account->mitaskaMtpReady() || account->mtp().isTestMode()")
+          replace("core/proxy_rotation_manager.cpp","const auto result = App().domain().maybeProductionAccount();\n\tExpects(result != nullptr);\n\treturn result;","const auto ready = productionAccounts();\n    Expects(!ready.empty());\n    return ready.front();")
+          replace("core/proxy_rotation_manager.cpp","kProxyRotationCheckInterval = 2 * crl::time(1000)","kProxyRotationCheckInterval = crl::time(400)")
+          replace("core/proxy_rotation_manager.cpp","kProxyRotationCheckLifetime = 20 * crl::time(1000)","kProxyRotationCheckLifetime = 8 * crl::time(1000)")
+      - name: Integrate Mitaska modules into Desktop
+        run: python bridge\MitaskaDesktop\native\apply.py "%TBUILD%\%REPO_NAME%"
+      - uses: Eden-CI/msvc-dev-cmd@master
+        name: Native Tools Command Prompt.
+        with:
+          arch: ${{ matrix.arch }}
+          sdk: ${{ env.SDK }}
+          toolset: ${{ case(matrix.arch == 'arm64', '', '14.44') }}
+
+      - name: NuGet sources.
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
+
+      - name: ThirdParty cache.
+        id: cache-third-party
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ runner.OS }}-${{ runner.arch }}-third-party-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-${{ runner.arch }}-third-party-
+
+      - name: Libraries cache.
+        id: cache-libs
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.LibrariesPath }}
+          key: ${{ runner.OS }}-${{ matrix.arch }}-libs-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-${{ matrix.arch }}-libs-
+
+      - name: Libraries.
+        run: |
+          set CARGO_INCREMENTAL=0
+          %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat skip-release silent
+
+      - name: Read configuration matrix.
+        shell: bash
+        run: |
+          ARTIFACT_NAME="Telegram"
+
+          ARCH=""
+          if [ -n "${{ matrix.arch }}" ]; then
+            case "${{ matrix.arch }}" in
+              x64_x86) ARCH="x86";;
+              arm64) ARCH="arm";;
+              *) ARCH="${{ matrix.arch }}";;
+            esac
+            echo "Architecture from matrix: $ARCH"
+            ARTIFACT_NAME="${ARTIFACT_NAME} ${{ matrix.arch }}"
+          fi
+
+          GENERATOR=""
+          if [ -n "${{ matrix.generator }}" ]; then
+            GENERATOR="-G \"${{ matrix.generator }}\""
+            echo "Generator from matrix: $GENERATOR"
+            ARTIFACT_NAME="${ARTIFACT_NAME} ${{ matrix.generator }}"
+          fi
+          echo "TDESKTOP_BUILD_GENERATOR=$GENERATOR" >> $GITHUB_ENV
+
+          [ -n "$GENERATOR" ] && ARCH=""
+          echo "TDESKTOP_BUILD_ARCH=$ARCH" >> $GITHUB_ENV
+
+          DEFINE=""
+          if [ -n "${{ matrix.defines }}" ]; then
+            DEFINE="-D ${{ matrix.defines }}=ON"
+            echo "Define from matrix: $DEFINE"
+            ARTIFACT_NAME="${ARTIFACT_NAME} ${{ matrix.defines }}"
+          fi
+          echo "TDESKTOP_BUILD_DEFINE=$DEFINE" >> $GITHUB_ENV
+
+          echo "ARTIFACT_NAME=$ARTIFACT_NAME" >> $GITHUB_ENV
+
+          API="-D TDESKTOP_API_ID=100000001 -D TDESKTOP_API_HASH=aaaaaaaa00000000bbbbbbbb00000000"
+          echo "TDESKTOP_BUILD_API=$API" >> $GITHUB_ENV
+
+      - name: Free up some disk space.
+        shell: bash
+        run: bash "$TBUILD/$REPO_NAME/Telegram/build/libraries_prune.sh" "$LibrariesPath" tdesktop_rust/out -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*'
+
+      - name: Telegram Desktop build.
+        if: env.ONLY_CACHE == 'false'
+        run: |
+          cd %TBUILD%\%REPO_NAME%\Telegram
+
+          set WEBP64=%LibrariesPath%\libwebp\out\release-static\x64\lib
+          if not exist "%WEBP64%\webp.lib" (
+            dir /s /b "%LibrariesPath%\libwebp\*.lib"
+            exit /b 1
+          )
+          call configure.bat ^
+          -D ZLIB_LIBRARY_DEBUG="%LibrariesPath%\zlib\Debug\libzsd.lib" ^
+          -D WebP_LIBRARY="%WEBP64%\webp.lib" ^
+          -D WebP_mux_LIBRARY="%WEBP64%\webpmux.lib" ^
+          -D WebP_demux_LIBRARY="%WEBP64%\webpdemux.lib" ^
+          %TDESKTOP_BUILD_GENERATOR% ^
+          %TDESKTOP_BUILD_ARCH% ^
+          %TDESKTOP_BUILD_API% ^
+          -D CMAKE_CONFIGURATION_TYPES=Debug ^
+          -D CMAKE_COMPILE_WARNING_AS_ERROR=OFF ^
+          -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT= ^
+          -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
+          -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON ^
+          %TDESKTOP_BUILD_DEFINE%
+
+          if errorlevel 1 exit /b 1
+          python "%GITHUB_WORKSPACE%\bridge\MitaskaDesktop\native\webp.py" ..\out
+          if errorlevel 1 exit /b 1
+          cmake --build ..\out --config Debug --parallel 3 --target mitaska_native
+          if errorlevel 1 exit /b 1
+          cmake --build ..\out --config Debug --parallel 3 --target Telegram -- -k 0
+
+      - name: Move artifact.
+        if: (env.UPLOAD_ARTIFACT == 'true') || (github.ref == 'refs/heads/nightly')
+        run: |
+          set OUT=%TBUILD%\%REPO_NAME%\out\Debug
+          mkdir artifact
+          move %OUT%\Telegram.exe artifact\Mitaska.exe
+          if not exist artifact\Mitaska.exe exit /b 1
+      - uses: actions/upload-artifact@v7
+        name: Upload artifact.
+        if: (env.UPLOAD_ARTIFACT == 'true') || (github.ref == 'refs/heads/nightly')
+        with:
+          name: Mitaska-native-template
+          path: artifact\
+          retention-days: 1
