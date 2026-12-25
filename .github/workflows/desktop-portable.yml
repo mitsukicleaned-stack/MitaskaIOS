@@ -1,0 +1,38 @@
+name: Verify portable desktop
+on:
+  push:
+    branches: [feature/mitaska-proxy-engine]
+    paths: ['.github/workflows/desktop-portable.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - name: Verify official portable binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $url='https://github.com/telegramdesktop/tdesktop/releases/download/v7.5.4/tportable-x64.7.5.4.zip'
+          curl.exe -fLsS --retry 2 -o portable.zip $url
+          if ($LASTEXITCODE) {throw 'Download failed'}
+          Expand-Archive portable.zip extracted
+          $exe=(Get-ChildItem extracted -Filter Telegram.exe -Recurse | Select-Object -First 1).FullName
+          $sig=Get-AuthenticodeSignature $exe
+          Write-Host $sig.Status $sig.SignerCertificate.Subject
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Telegram') {throw 'Signature rejected'}
+          (Get-FileHash $exe).Hash | Out-File digest.txt -Encoding ascii
+          $dir=New-Item -ItemType Directory profile
+          $p=Start-Process $exe -ArgumentList "-workdir `"$($dir.FullName)`" -noupdate" -PassThru
+          Start-Sleep 12
+          if ($p.HasExited -or !(Test-Path profile/tdata)) {throw 'Isolated launch failed'}
+          Stop-Process -Id $p.Id
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Verified-portable
+          path: |
+            portable.zip
+            digest.txt
+          retention-days: 1
