@@ -1,0 +1,5 @@
+add_library(mitaska_native STATIC Desktop.cpp)
+target_link_libraries(mitaska_native PUBLIC mitaska_history mitaska_extensions)
+if(WIN32)
+ target_link_libraries(mitaska_native PRIVATE crypt32)
+endif()
