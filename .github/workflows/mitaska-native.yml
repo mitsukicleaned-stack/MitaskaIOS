@@ -193,6 +193,7 @@ jobs:
             exit /b 1
           )
           call configure.bat ^
+          -D ZLIB_LIBRARY_DEBUG="%LibrariesPath%\zlib\Debug\libzsd.lib" ^
           -D WebP_LIBRARY="%WEBP64%\webp.lib" ^
           -D WebP_mux_LIBRARY="%WEBP64%\webpmux.lib" ^
           -D WebP_demux_LIBRARY="%WEBP64%\webpdemux.lib" ^
