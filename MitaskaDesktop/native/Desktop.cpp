@@ -1,0 +1,191 @@
+#include "Desktop.h"
+#include "../modules/QuickReplies.h"
+#include "../extras/Extensions.h"
+#include "../extras/ActivityWidget.h"
+#include "../extras/TimeService.h"
+#include "../history/HistoryBridge.h"
+#include "../history/RecordingWidget.h"
+#include <QtWidgets>
+#include "Storage.h"
+namespace MitaskaDesktop {
+namespace {
+using namespace Mitaska;
+struct Runtime : IMitaskaHost {
+    Storage storage;
+    std::shared_ptr<HistoryPort> port=std::make_shared<HistoryPort>();
+    MitaskaCore core{&storage,this};
+    QuickReplyService replies{&core.settings()};
+    ActivityTracker activity;
+    RecordingTracker recording;
+    TimeService clock;
+    QString account;
+    QPointer<QDialog> panel;
+    QJsonObject prefs;
+    bool init(quint64 id) {
+        account=QString::number(id);
+        if(!registerMitaskaModules(core).ok()||!registerExtensions(core).ok()||
+           !registerHistory(core,port).ok()||!core.initialize().ok()||!core.unlockAccount(account).ok()) return false;
+        replies.reload();
+        prefs=core.settings().value(SettingScope::Account,"nativeChats").toObject();
+        activity.setActive(true);
+        recording.setActive(true);
+        recording.setSettings(account,{true,24,100});
+        for(auto i=prefs.begin();i!=prefs.end();++i) apply(i.key());
+        return true;
+    }
+    void apply(const QString &chat) {
+        auto data=prefs.value(chat).toObject();
+        activity.setChatSettings(account,chat,{data.value("typing").toBool(),24,100});
+        auto zone=data.value("zone").toString();
+        if(!zone.isEmpty()) clock.setContactSettings(account,chat,{zone});
+        else clock.clearContact(account,chat);
+    }
+    ~Runtime(){ delete panel.data(); core.logout(); }
+};
+std::unique_ptr<Runtime> runtime;
+}
+void switchAccount(quint64 id) {
+    if(runtime && runtime->account==QString::number(id)) return;
+    runtime.reset();
+    if(!id) return;
+    auto next=std::make_unique<Runtime>();
+    if(next->init(id)) runtime=std::move(next);
+}
+void observe(quint64 id,quint64 peer,Action action) {
+    if(!runtime || !peer || runtime->account!=QString::number(id)) return;
+    auto &r=*runtime;
+    const auto a=r.account,c=QString::number(peer);
+    if(!r.prefs.contains(c)) return;
+    if(action==Action::Typing) r.activity.typingEvent(a,c,c);
+    if(action==Action::Cancel) r.activity.cancelEvent(a,c,c);
+    if(action>=Action::Incoming) r.activity.messageReceived(a,c,c);
+    if(!r.prefs.value(c).toObject().value("recording").toBool()) return;
+    using K=RecordingKind;
+    if(action==Action::Cancel) {
+        for(auto k:{K::Voice,K::Round,K::Video,K::Upload}) r.recording.cancelEvent(a,c,c,k);
+    } else if(action>=Action::Voice && action<=Action::Upload) {
+        r.recording.recordingEvent(a,c,c,action==Action::Voice?K::Voice:action==Action::Round?K::Round:action==Action::Video?K::Video:K::Upload);
+    } else if(action>=Action::VoiceReceived) {
+        r.recording.mediaMessageReceived(a,c,c,action==Action::VoiceReceived?K::Voice:action==Action::RoundReceived?K::Round:K::Video);
+    }
+}
+void open(quint64 id,quint64 peer,std::function<void(QString)> insert) {
+    if(!runtime || runtime->account!=QString::number(id)) return;
+    auto &r=*runtime;
+    if(r.panel) {r.panel->raise();r.panel->activateWindow();return;}
+    auto d=new QDialog;
+    d->setAttribute(Qt::WA_DeleteOnClose);
+    r.panel=d;
+    d->setWindowTitle("Mitaska Desktop");
+    d->resize(500,570);
+    auto layout=new QVBoxLayout(d);
+    auto title=new QLabel("Mitaska",d);
+    title->setStyleSheet("font-size:22px;font-weight:600;padding:8px");
+    layout->addWidget(title);
+    auto tabs=new QTabWidget(d);
+    layout->addWidget(tabs);
+    auto page=new QWidget;
+    auto v=new QVBoxLayout(page);
+    tabs->addTab(page,"Быстрые ответы");
+    auto search=new QLineEdit;
+    search->setPlaceholderText("Поиск шаблонов");
+    v->addWidget(search);
+    auto list=new QListWidget;
+    v->addWidget(list);
+    auto refill=[&r,list,search]{
+        list->clear();
+        for(const auto &q:r.replies.search(search->text())) {
+            auto item=new QListWidgetItem(q.name,list);
+            item->setData(Qt::UserRole,q.id);
+            item->setToolTip(r.replies.preview(q.id).toHtmlEscaped());
+        }
+    };
+    refill();
+    QObject::connect(search,&QLineEdit::textChanged,d,refill);
+    auto name=new QLineEdit;
+    name->setPlaceholderText("Название");
+    v->addWidget(name);
+    auto body=new QPlainTextEdit;
+    body->setPlaceholderText("Текст ответа");
+    body->setMaximumHeight(88);
+    v->addWidget(body);
+    auto buttons=new QHBoxLayout;
+    v->addLayout(buttons);
+    auto add=new QPushButton("Сохранить");
+    auto remove=new QPushButton("Удалить");
+    auto use=new QPushButton("Вставить");
+    for(auto b:{add,remove,use}) buttons->addWidget(b);
+    use->setEnabled(bool(insert));
+    auto status=new QLabel("В открытом чате нажмите Ctrl+Alt+M");
+    v->addWidget(status);
+    QObject::connect(add,&QPushButton::clicked,d,[=,&r]{
+        if(!r.replies.add(name->text(),{},"general",body->toPlainText()).ok()){
+            status->setText("Не удалось сохранить. Проверьте название и текст.");return;
+        }
+        body->clear();name->clear();search->clear();refill();status->setText("Сохранено");
+    });
+    QObject::connect(remove,&QPushButton::clicked,d,[=,&r]{
+        if(auto row=list->currentItem()) {
+            if(r.replies.remove(row->data(Qt::UserRole).toString()).ok()) refill();
+        }
+    });
+    QObject::connect(use,&QPushButton::clicked,d,[=,&r]{
+        if(auto row=list->currentItem();row && insert) {
+            auto text=r.replies.preview(row->data(Qt::UserRole).toString());
+            d->close();insert(text);
+        }
+    });
+    if(peer) {
+        auto c=QString::number(peer);
+        auto options=new QWidget;
+        auto form=new QVBoxLayout(options);
+        tabs->addTab(options,"Этот чат");
+        auto saved=r.prefs.value(c).toObject();
+        auto typing=new QCheckBox("Показывать историю набора");
+        auto recording=new QCheckBox("Показывать историю записи");
+        typing->setChecked(saved.value("typing").toBool());
+        recording->setChecked(saved.value("recording").toBool());
+        form->addWidget(typing);form->addWidget(recording);
+        auto info=new QLabel("Только в памяти, до 24 часов. Длительность приблизительна.");
+        info->setWordWrap(true);form->addWidget(info);
+        auto zone=new QComboBox;
+        zone->addItem("Без часового пояса",QString());
+        for(const auto &z:QTimeZone::availableTimeZoneIds()) zone->addItem(QString::fromUtf8(z),QString::fromUtf8(z));
+        zone->setCurrentIndex(qMax(0,zone->findData(saved.value("zone").toString())));
+        form->addWidget(zone);
+        auto local=new QLabel;
+        form->addWidget(local);
+        auto refresh=[=,&r]{
+            auto value=r.clock.localTime(r.account,c);
+            local->setText(value.available?value.timeText+"  "+value.differenceText:QString());
+        };
+        auto timer=new QTimer(d);
+        QObject::connect(timer,&QTimer::timeout,d,refresh);timer->start(15000);refresh();
+        auto save=new QPushButton("Применить");
+        form->addWidget(save);
+        auto scroll=new QScrollArea;
+        scroll->setWidgetResizable(true);
+        auto inner=new QWidget;
+        auto timeline=new QVBoxLayout(inner);
+        auto activity=new ActivityWidget(&r.activity);
+        auto records=new RecordingWidget(&r.recording);
+        activity->setContext(r.account,c);records->setContext(r.account,c);
+        timeline->addWidget(activity);timeline->addWidget(records);
+        scroll->setWidget(inner);form->addWidget(scroll);
+        auto display=[=,&r]{
+            auto current=r.prefs.value(c).toObject();
+            activity->setVisible(current.value("typing").toBool());
+            records->setVisible(current.value("recording").toBool());
+        };
+        display();
+        QObject::connect(save,&QPushButton::clicked,d,[=,&r]{
+            auto updated=r.prefs;
+            updated.insert(c,QJsonObject{{"typing",typing->isChecked()},{"recording",recording->isChecked()},{"zone",zone->currentData().toString()}});
+            if(!r.core.settings().set(SettingScope::Account,"nativeChats",updated).ok()) {info->setText("Ошибка сохранения");return;}
+            r.prefs=updated;r.apply(c);refresh();display();
+            info->setText("Сохранено. История очищается при блокировке.");
+        });
+    }
+    d->show();
+}
+}
