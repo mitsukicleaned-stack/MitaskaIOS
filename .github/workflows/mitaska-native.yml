@@ -212,7 +212,7 @@ jobs:
           if errorlevel 1 exit /b 1
           cmake --build ..\out --config Debug --parallel 3 --target mitaska_native
           if errorlevel 1 exit /b 1
-          cmake --build ..\out --config Debug --parallel 3 --target Telegram
+          cmake --build ..\out --config Debug --parallel 3 --target Telegram -- -k 0
 
       - name: Move artifact.
         if: (env.UPLOAD_ARTIFACT == 'true') || (github.ref == 'refs/heads/nightly')
