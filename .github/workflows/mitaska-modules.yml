@@ -2,7 +2,7 @@ name: Mitaska module checks
 on:
   push:
     branches: [feature/mitaska-proxy-engine]
-    paths: ['.github/workflows/mitaska-modules.yml', 'MitaskaDesktop/modules/**']
+    paths: ['.github/workflows/mitaska-modules.yml', 'MitaskaDesktop/modules/**', 'MitaskaDesktop/extras/**']
 permissions:
   contents: read
 jobs:
@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          sparse-checkout: MitaskaDesktop/modules
+          sparse-checkout: MitaskaDesktop
       - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends qt6-base-dev ninja-build
       - run: cmake -S MitaskaDesktop/modules -B build -G Ninja && cmake --build build -- -k 0
       - run: ctest --test-dir build --output-on-failure
