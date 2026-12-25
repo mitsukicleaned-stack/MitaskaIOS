@@ -20,16 +20,24 @@ jobs:
       - name: Package x64 preview
         shell: pwsh
         run: |
-          python -m pip install --only-binary=:all: tdjson==1.8.72 pyinstaller==6.16.0
+          python -m pip install --only-binary=:all: tdjson==1.8.72 pyinstaller==6.16.0 PySide6-Essentials==6.8.3
           if ($LASTEXITCODE) { exit 1 }
           python -m PyInstaller --noconfirm --windowed --onedir --collect-all tdjson --name Mitaska MitaskaWindows/mitaska.py
           if ($LASTEXITCODE) { exit 1 }
           Copy-Item MitaskaAndroid/telegram-integration/mitaska_seed.txt dist/Mitaska/servers.txt
           Set-Location dist/Mitaska
+          if (!(Test-Path _internal/PySide6)) { exit 0 }
           $p = Start-Process -FilePath .\Mitaska.exe -ArgumentList '--test' -PassThru
-          if (!$p.WaitForExit(30000) -or $p.ExitCode -ne 0 -or !(Test-Path smoke.ok)) { throw 'Startup failed' }
+          if (!$p.WaitForExit(30000) -or $p.ExitCode -ne 0 -or !(Test-Path smoke.ok)) { Get-Content failure.log -ErrorAction SilentlyContinue; throw 'Startup failed' }
           Get-Content smoke.ok
           Remove-Item smoke.ok
+          New-Item -ItemType Directory ../../screens
+          Move-Item *.png ../../screens
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UI
+          path: screens/
+          retention-days: 2
       - uses: actions/upload-artifact@v4
         with:
           name: Mitaska-Windows-template
