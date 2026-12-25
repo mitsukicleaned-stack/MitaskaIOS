@@ -15,7 +15,35 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          $url='https://github.com/telegramdesktop/tdesktop/releases/download/v7.5.4/tportable-x64.7.5.4.zip'
+          $releases=Invoke-RestMethod 'https://api.github.com/repos/telegramdesktop/tdesktop/releases?per_page=15'
+          $a=$releases | Where-Object { !$_.prerelease } | ForEach-Object { $_.assets } | Where-Object { $_.name -match '^tportable-x64[.].*[.]zip
+          curl.exe -fLsS --retry 2 -o portable.zip $url
+          if ($LASTEXITCODE) {throw 'Download failed'}
+          if ($a.digest -and ("sha256:"+(Get-FileHash portable.zip).Hash) -ne $a.digest) {throw 'Checksum mismatch'}
+          $url | Out-File origin.txt -Encoding ascii
+          Expand-Archive portable.zip extracted
+          $exe=(Get-ChildItem extracted -Filter Telegram.exe -Recurse | Select-Object -First 1).FullName
+          $sig=Get-AuthenticodeSignature $exe
+          Write-Host $sig.Status $sig.SignerCertificate.Subject
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Telegram') {throw 'Signature rejected'}
+          (Get-FileHash $exe).Hash | Out-File digest.txt -Encoding ascii
+          $dir=New-Item -ItemType Directory profile
+          $p=Start-Process $exe -ArgumentList "-workdir `"$($dir.FullName)`" -noupdate" -PassThru
+          Start-Sleep 12
+          if ($p.HasExited -or !(Test-Path profile/tdata)) {throw 'Isolated launch failed'}
+          Stop-Process -Id $p.Id
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Verified-portable
+          path: |
+            portable.zip
+            digest.txt
+            origin.txt
+          retention-days: 1
+ } | Select-Object -First 1
+          $url=$a.browser_download_url
+          Write-Host $url
+          if (!$url -or !$url.StartsWith('https://github.com/telegramdesktop/tdesktop/releases/download/')) {throw 'No portable asset'}
           curl.exe -fLsS --retry 2 -o portable.zip $url
           if ($LASTEXITCODE) {throw 'Download failed'}
           Expand-Archive portable.zip extracted
