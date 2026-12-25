@@ -65,7 +65,7 @@ DeletedMessageCapture capture(const QString &account, const QString &message) {
     result.senderKey = QStringLiteral("sender");
     result.chatTitle = QStringLiteral("Chat");
     result.text = QStringLiteral("Привет, ты сегодня свободен?");
-    result.sentAtUtc = QDateTime(QDate(2025, 5, 1), QTime(17, 0), Qt::UTC);
+    result.sentAtUtc = QDateTime::currentDateTimeUtc().addSecs(-2580);
     result.firstSeenAtUtc = result.sentAtUtc.addSecs(60);
     result.ordinaryCloudMessage = true;
     return result;
@@ -92,7 +92,7 @@ void TestDeletedMessages::captureDeletionAndInlineText() {
     QVERIFY(archive.capture(capture("a", "m1")));
     QVERIFY(archive.inlineCopy("a", "chat", "m1") == std::nullopt);
 
-    const QDateTime deleted(QDate(2025, 5, 1), QTime(17, 43), Qt::UTC);
+    const auto deleted = QDateTime::currentDateTimeUtc();
     QVERIFY(archive.messageDeleted("a", "chat", "m1", deleted));
 
     const auto copy = archive.inlineCopy("a", "chat", "m1");
