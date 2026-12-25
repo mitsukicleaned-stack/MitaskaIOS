@@ -25,6 +25,17 @@ int main(int argc,char **argv) {
     MitaskaDesktop::open(123,42,[&](QString s){inserted=s;});
     QPointer<QDialog> dialog=runtime->panel;
     VERIFY(dialog);
+    VERIFY(click("Отключить уведомления на 25 минут"));
+    VERIFY(inFocus(123) && !inFocus(124));
+    const auto stamp=QDateTime::currentSecsSinceEpoch();
+    receiveText(123,42,1,"sample","not enabled",stamp,false);
+    VERIFY(!runtime->local.ready);
+    VERIFY(runtime->local.selectChat("42","sample",true));
+    receiveText(123,42,2,"sample","saved",stamp,false);
+    receiveText(123,43,3,"other","ignored",stamp,false);
+    deleted(123,42,2);
+    VERIFY(runtime->local.archive.messages("123","42").size()==1);
+    VERIFY(runtime->local.removed.deletedMessages("123").size()==1);
     auto click=[&](QString title){
         for(auto button:dialog->findChildren<QPushButton*>())
             if(button->text()==title){button->click();return true;}
@@ -57,6 +68,8 @@ int main(int argc,char **argv) {
     VERIFY(runtime && runtime->replies.search("").isEmpty());
     switchAccount(123);
     VERIFY(runtime && runtime->replies.search("").size()==1);
+    VERIFY(runtime->local.archive.messages("123","42").size()==1);
+    VERIFY(!inFocus(123));
     VERIFY(runtime->activity.history()->events("123","42").isEmpty());
     MitaskaDesktop::open(123);
     dialog=runtime->panel;
