@@ -31,6 +31,7 @@ patch('settings/sections/settings_main.cpp',
 patch('history/history_widget.cpp',
 ('#include "history/history_widget.h"', '''#include "history/history_widget.h"
 #include "boxes/translate_box.h"
+#include "info/info_memento.h"
 #include "info/downloads/info_downloads_widget.h"'''),
 ('bool HistoryWidget::eventFilter(QObject *obj, QEvent *e) {','''bool HistoryWidget::eventFilter(QObject *obj, QEvent *e) {
     if (e->type()==QEvent::KeyPress && _peer && _field && _field->isVisible()) {
