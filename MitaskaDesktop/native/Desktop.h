@@ -11,3 +11,9 @@ namespace MitaskaDesktop {
 void navigate(quint64 account, quint64 window, quint64 peer, QString name, int kind, qint64 message,
     std::function<bool(quint64,qint64,bool)> jump);
 }
+namespace MitaskaDesktop {
+bool inFocus(quint64 id);
+void receiveText(quint64 id,quint64 peer,qint64 msg,QString title,QString text,qint64 sent,bool outgoing);
+void deleted(quint64 id,quint64 peer,qint64 msg);
+void tools(quint64 id,std::function<void()> translate,std::function<void()> downloads);
+}
