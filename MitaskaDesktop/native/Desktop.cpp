@@ -7,6 +7,7 @@
 #include "../history/RecordingWidget.h"
 #include <QtWidgets>
 #include "Navigation.h"
+#include "Local.h"
 #include "Storage.h"
 namespace MitaskaDesktop {
 namespace {
@@ -21,6 +22,8 @@ struct Runtime : IMitaskaHost {
     MitaskaCore core{&storage,this};
     QuickReplyService replies{&core.settings()};
     Navigation navigation{&core.settings()};
+    Local local{&storage,&core.settings()};
+    std::function<void()> translate,downloads;
     ActivityTracker activity;
     RecordingTracker recording;
     TimeService clock;
@@ -33,6 +36,7 @@ struct Runtime : IMitaskaHost {
            !registerHistory(core,port).ok()||!core.initialize().ok()||!core.unlockAccount(account).ok()) return false;
         replies.reload();
         navigation.load();
+        local.init(account);
         prefs=core.settings().value(SettingScope::Account,"nativeChats").toObject();
         activity.setActive(true);
         recording.setActive(true);
@@ -196,6 +200,15 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert) {
     }
     if (!insert) r.navigation.jump={};
     r.navigation.attach(d,tabs,layout);
+    r.local.attach(tabs,peer?QString::number(peer):QString(),r.navigation.current.title);
+    if(insert && r.translate && r.downloads){
+        auto buttons=new QHBoxLayout;layout->addLayout(buttons);
+        auto translate=new QPushButton("Перевести черновик через Telegram");
+        auto downloads=new QPushButton("Загрузки Telegram");
+        buttons->addWidget(translate);buttons->addWidget(downloads);
+        QObject::connect(translate,&QPushButton::clicked,d,[d,fn=r.translate]{d->close();fn();});
+        QObject::connect(downloads,&QPushButton::clicked,d,[d,fn=r.downloads]{d->close();fn();});
+    }
     d->show();
 }
 }
@@ -212,5 +225,31 @@ void MitaskaDesktop::navigate(quint64 id,quint64 window,quint64 peer,QString nam
     n.jump=std::move(jump);
     ChatSnapshot item{runtime->account,chat,name,static_cast<ChatKind>(kind)};
     item.order=QDateTime::currentMSecsSinceEpoch();
-    n.folders.upsert(item);
+    n.current=item;n.folders.upsert(item);
+}
+namespace MitaskaDesktop {
+void tools(quint64 id,std::function<void()> translate,std::function<void()> downloads) {
+    if(!runtime || runtime->account!=QString::number(id) || runtime->panel)return;
+    runtime->translate=std::move(translate);
+    runtime->downloads=std::move(downloads);
+}
+bool inFocus(quint64 id) {
+    return runtime && runtime->account==QString::number(id) && runtime->local.quiet;
+}
+void receiveText(quint64 id,quint64 peer,qint64 msg,QString title,QString text,qint64 sent,bool outgoing) {
+    if(!runtime||!peer||msg<=0||text.isEmpty()||runtime->account!=QString::number(id))return;
+    auto &l=runtime->local;
+    auto c=QString::number(peer),m=QString::number(msg);
+    if(!l.ready||!l.selected(c))return;
+    const auto stamp=QDateTime::fromSecsSinceEpoch(sent,Qt::UTC);
+    const auto who=outgoing?QStringLiteral("Я"):title;
+    l.archive.appendMessage({l.account,c,m,who,text,{},stamp,outgoing,true});
+    l.removed.capture({l.account,c,m,outgoing?l.account:c,title,text,{},stamp,QDateTime::currentDateTimeUtc(),true});
+}
+void deleted(quint64 id,quint64 peer,qint64 msg) {
+    if(!runtime || runtime->account!=QString::number(id))return;
+    auto &l=runtime->local;
+    if(l.ready && l.selected(QString::number(peer)))
+        l.removed.messageDeleted(l.account,QString::number(peer),QString::number(msg));
+}
 }
