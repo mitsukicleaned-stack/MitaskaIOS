@@ -187,7 +187,15 @@ jobs:
         run: |
           cd %TBUILD%\%REPO_NAME%\Telegram
 
+          set WEBP64=%LibrariesPath%\libwebp\out\release-static\x64\lib
+          if not exist "%WEBP64%\webp.lib" (
+            dir /s /b "%LibrariesPath%\libwebp\*.lib"
+            exit /b 1
+          )
           call configure.bat ^
+          -D WebP_LIBRARY="%WEBP64%\webp.lib" ^
+          -D WebP_mux_LIBRARY="%WEBP64%\webpmux.lib" ^
+          -D WebP_demux_LIBRARY="%WEBP64%\webpdemux.lib" ^
           %TDESKTOP_BUILD_GENERATOR% ^
           %TDESKTOP_BUILD_ARCH% ^
           %TDESKTOP_BUILD_API% ^
@@ -198,6 +206,11 @@ jobs:
           -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON ^
           %TDESKTOP_BUILD_DEFINE%
 
+          if errorlevel 1 exit /b 1
+          python "%GITHUB_WORKSPACE%\bridge\MitaskaDesktop\native\webp.py" ..\out
+          if errorlevel 1 exit /b 1
+          cmake --build ..\out --config Debug --parallel 3 --target mitaska_native
+          if errorlevel 1 exit /b 1
           cmake --build ..\out --config Debug --parallel 3 --target Telegram
 
       - name: Move artifact.
