@@ -36,6 +36,24 @@ patch('history/history_widget.cpp',
             const auto peerId=_peer->id;
             const auto cursor=_field->textCursor();
             const auto revision=cursor.document()->revision();
+            const auto top=(_history && _history->scrollTopItem)
+                ? _history->scrollTopItem->data().get()
+                : (_history ? _history->lastMessage() : nullptr);
+            const auto message=(top && top->isRegular() && top->allowsForward() && !top->ttlDestroyAt())
+                ? top->id.bare : 0;
+            MitaskaDesktop::navigate(session().uniqueId(),quintptr(this),peerId.value,_peer->name(),
+                _peer->isUser()?(_peer->isBot()?3:0):(_peer->isBroadcast()?2:1),message,
+                [weak=QPointer<HistoryWidget>(this)](quint64 raw,qint64 msg,bool go) {
+                    if(!weak || !raw) return false;
+                    const auto peer=PeerId(raw);
+                    if(msg) {
+                        const auto item=weak->session().data().message(FullMsgId(peer,MsgId(msg)));
+                        if(!item || !item->isRegular() || !item->allowsForward() || item->ttlDestroyAt()) return false;
+                    }
+                    if(go) weak->controller()->showPeerHistory(peer,Window::SectionShow::Way::Forward,
+                        msg?MsgId(msg):ShowAtUnreadMsgId);
+                    return true;
+                });
             MitaskaDesktop::open(session().uniqueId(), _peer->isUser()?peerId.value:0,
                 [=, weak=QPointer<HistoryWidget>(this)](QString text) {
                     if (!weak || !weak->_peer || weak->_peer->id!=peerId ||
