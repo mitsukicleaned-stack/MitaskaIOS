@@ -70,7 +70,7 @@ signals:
 
 private:
     [[nodiscard]] bool ensureLoaded(const QString &accountKey);
-    bool saveAccount(const QString &accountKey, QString *errorMessage);
+    bool saveAccount(const QString &accountKey, QString *errorMessage = nullptr);
     void trimAccount(const QString &accountKey, const QDateTime &utcNow);
 
     [[nodiscard]] static QString scope(const QString &accountKey);
