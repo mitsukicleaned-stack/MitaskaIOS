@@ -29,6 +29,9 @@ patch('settings/sections/settings_main.cpp',
                 MitaskaDesktop::open(controller->session().uniqueId());
             });'''))
 patch('history/history_widget.cpp',
+('#include "history/history_widget.h"', '''#include "history/history_widget.h"
+#include "boxes/translate_box.h"
+#include "info/downloads/info_downloads_widget.h"'''),
 ('bool HistoryWidget::eventFilter(QObject *obj, QEvent *e) {','''bool HistoryWidget::eventFilter(QObject *obj, QEvent *e) {
     if (e->type()==QEvent::KeyPress && _peer && _field && _field->isVisible()) {
         const auto k=static_cast<QKeyEvent*>(e);
@@ -53,6 +56,17 @@ patch('history/history_widget.cpp',
                     if(go) weak->controller()->showPeerHistory(peer,Window::SectionShow::Way::Forward,
                         msg?MsgId(msg):ShowAtUnreadMsgId);
                     return true;
+                });
+            MitaskaDesktop::tools(session().uniqueId(),
+                [weak=QPointer<HistoryWidget>(this),peerId,revision] {
+                    if(!weak || !weak->_peer || weak->_peer->id!=peerId || !weak->_field
+                        || weak->_field->textCursor().document()->revision()!=revision) return;
+                    const auto text=weak->_field->getTextWithTags().text;
+                    if(text.trimmed().isEmpty())return;
+                    weak->controller()->show(Box(Ui::TranslateBox,weak->_history->peer,
+                        MsgId(),TextWithEntities{text,{}},false));
+                }, [weak=QPointer<HistoryWidget>(this)] {
+                    if(weak) weak->controller()->showSection(Info::Downloads::Make(weak->session().user()));
                 });
             MitaskaDesktop::open(session().uniqueId(), _peer->isUser()?peerId.value:0,
                 [=, weak=QPointer<HistoryWidget>(this)](QString text) {
@@ -82,7 +96,21 @@ patch('api/api_updates.cpp',(anchor,'''if (when && peer->isUser() && peerId==fro
         }
     }
     '''+anchor))
-patch('data/data_session.cpp',('_newItemAdded.fire_copy(item);','''if (!item->out() && item->isRegular() && item->history()->peer->isUser()) {
+patch('window/notifications_manager.cpp',
+('|| (messageType && item->skipNotification())',
+ '|| (messageType && (item->skipNotification() || MitaskaDesktop::inFocus(item->history()->session().uniqueId())))'))
+patch('data/data_session.cpp',
+('if (const auto item = nonChannelMessage(messageId.v)) {','''if (const auto item = nonChannelMessage(messageId.v)) {
+            if (item->history()->peer->isUser()) MitaskaDesktop::deleted(session().uniqueId(),item->history()->peer->id.value,item->id.bare);'''),
+('history->rememberDeletedMessage(messageId.v);','''history->rememberDeletedMessage(messageId.v);
+            if (history->peer->isUser()) MitaskaDesktop::deleted(session().uniqueId(),history->peer->id.value,messageId.v);'''),
+('_newItemAdded.fire_copy(item);','''if(item->isRegular() && item->history()->peer->isUser() && !item->isService()
+        && !item->isSponsored() && !item->isScheduled() && !item->media()
+        && item->allowsForward() && !item->ttlDestroyAt() && IsServerMsgId(item->id)) {
+        MitaskaDesktop::receiveText(session().uniqueId(),item->history()->peer->id.value,
+            item->id.bare,item->history()->peer->name(),item->originalText().text,item->date(),item->out());
+    }
+    if (!item->out() && item->isRegular() && item->history()->peer->isUser()) {
         using MAction = MitaskaDesktop::Action;
         auto kind=MAction::Incoming;
         if (const auto media=item->media()) {
