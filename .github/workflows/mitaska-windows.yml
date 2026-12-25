@@ -22,11 +22,14 @@ jobs:
         run: |
           python -m pip install --only-binary=:all: tdjson==1.8.72 pyinstaller==6.16.0 PySide6-Essentials==6.8.3
           if ($LASTEXITCODE) { exit 1 }
+          Copy-Item MitaskaAndroid/telegram-integration/mitaska_seed.txt MitaskaWindows/servers.txt
+          python MitaskaWindows/mitaska.py --test
+          if ($LASTEXITCODE) { Get-Content failure.log -ErrorAction SilentlyContinue; exit 1 }
           python -m PyInstaller --noconfirm --windowed --onedir --collect-all tdjson --name Mitaska MitaskaWindows/mitaska.py
           if ($LASTEXITCODE) { exit 1 }
           Copy-Item MitaskaAndroid/telegram-integration/mitaska_seed.txt dist/Mitaska/servers.txt
           Set-Location dist/Mitaska
-          if (!(Test-Path _internal/PySide6)) { exit 0 }
+          if (!(Test-Path _internal/PySide6)) { throw "Qt missing" }
           $p = Start-Process -FilePath .\Mitaska.exe -ArgumentList '--test' -PassThru
           if (!$p.WaitForExit(30000) -or $p.ExitCode -ne 0 -or !(Test-Path smoke.ok)) { Get-Content failure.log -ErrorAction SilentlyContinue; throw 'Startup failed' }
           Get-Content smoke.ok
