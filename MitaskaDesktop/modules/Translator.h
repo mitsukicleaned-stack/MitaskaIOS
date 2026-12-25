@@ -1,4 +1,6 @@
 #pragma once
+#include <QPointer>
+// Adapters must dispatch callbacks on the Qt application thread.
 #include "MitaskaCore.h"
 #include <QHash>
 
@@ -20,7 +22,7 @@ struct DraftTranslationTarget {
     quint64 draftRevision = 0;
 };
 
-class ITranslationProvider {
+class ITranslationProvider : public QObject {
 public:
     using Callback = std::function<void(quint64, Result<QString>)>;
     virtual ~ITranslationProvider() = default;
@@ -32,7 +34,7 @@ public:
     virtual void cancel(quint64 requestId) = 0;
 };
 
-class ITranslationEditor {
+class ITranslationEditor : public QObject {
 public:
     virtual ~ITranslationEditor() = default;
     virtual bool incomingValid(const IncomingMessageKey &key) const = 0;
@@ -46,7 +48,7 @@ public:
                                                const QString &text) = 0;
 };
 
-class TranslatorService {
+class TranslatorService : public QObject {
 public:
     explicit TranslatorService(SettingsManager *settings);
     void reload();
@@ -62,7 +64,7 @@ private:
     bool consent(ITranslationProvider *provider);
     quint64 next_ = 1;
     SettingsManager *settings_;
-    QHash<quint64, ITranslationProvider *> pending_;
+    QHash<quint64, QPointer<ITranslationProvider>> pending_;
     QHash<QString, QString> incoming_;
     QHash<QString, QString> drafts_;
 };
