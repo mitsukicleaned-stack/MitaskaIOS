@@ -2,7 +2,7 @@ name: Mitaska module checks
 on:
   push:
     branches: [feature/mitaska-proxy-engine]
-    paths: ['.github/workflows/mitaska-modules.yml', 'MitaskaDesktop/modules/**', 'MitaskaDesktop/extras/**']
+    paths: ['.github/workflows/mitaska-modules.yml', 'MitaskaDesktop/modules/**', 'MitaskaDesktop/extras/**', 'MitaskaDesktop/history/**']
 permissions:
   contents: read
 jobs:
