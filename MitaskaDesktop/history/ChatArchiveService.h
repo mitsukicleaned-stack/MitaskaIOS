@@ -113,7 +113,7 @@ private:
 
     [[nodiscard]] static QString scope(const QString &accountKey);
     bool loadAccount(const QString &accountKey, QString *errorMessage);
-    bool saveAccount(const QString &accountKey, QString *errorMessage);
+    bool saveAccount(const QString &accountKey, QString *errorMessage = nullptr);
     void requestPage(const QString &jobId);
     void finishJob(
         const QString &jobId,
