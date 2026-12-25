@@ -21,6 +21,7 @@ int main(int argc,char **argv) {
     switchAccount(123);
     VERIFY(runtime);
     QString inserted;
+    navigate(123,1,42,"contact",0,5,[](quint64,qint64,bool){return true;});
     MitaskaDesktop::open(123,42,[&](QString s){inserted=s;});
     QPointer<QDialog> dialog=runtime->panel;
     VERIFY(dialog);
@@ -29,6 +30,9 @@ int main(int argc,char **argv) {
             if(button->text()==title){button->click();return true;}
         return false;
     };
+    VERIFY(click("Добавить закладку"));
+    VERIFY(runtime->navigation.marks.list().size()==1);
+    VERIFY(runtime->navigation.folders.count("builtin.private")==1);
     auto boxes=dialog->findChildren<QCheckBox*>();
     VERIFY(boxes.size()==2 && !boxes[0]->isChecked() && !boxes[1]->isChecked());
     for(auto box:boxes) box->setChecked(true);
@@ -43,7 +47,7 @@ int main(int argc,char **argv) {
         if(edit->placeholderText()=="Название") edit->setText("test");
     dialog->findChild<QPlainTextEdit*>()->setPlainText("你好, привет");
     VERIFY(click("Сохранить"));
-    auto list=dialog->findChild<QListWidget*>();
+    auto list=dialog->findChild<QListWidget*>("quick-reply-list");
     VERIFY(list && list->count()==1);
     list->setCurrentRow(0);
     VERIFY(click("Вставить") && inserted=="你好, привет");
