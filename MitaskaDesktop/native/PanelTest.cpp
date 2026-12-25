@@ -45,8 +45,9 @@ int main(int argc,char **argv) {
     VERIFY(runtime->navigation.marks.list().size()==1);
     VERIFY(runtime->navigation.folders.count("builtin.private")==1);
     auto boxes=dialog->findChildren<QCheckBox*>();
-    VERIFY(boxes.size()==2 && !boxes[0]->isChecked() && !boxes[1]->isChecked());
-    for(auto box:boxes) box->setChecked(true);
+    VERIFY(boxes.size()==3);
+    for(auto box:boxes) VERIFY(!box->isChecked());
+    for(auto box:boxes) if(box->text().startsWith("Показывать")) box->setChecked(true);
     VERIFY(click("Применить"));
     observe(123,42,Action::Typing);observe(123,42,Action::Cancel);
     observe(123,42,Action::Voice);observe(123,42,Action::VoiceReceived);
