@@ -11,7 +11,11 @@ namespace MitaskaDesktop {
 namespace {
 using namespace Mitaska;
 struct Runtime : IMitaskaHost {
+#ifdef MITASKA_PANEL_TEST
+    Memory storage;
+#else
     Storage storage;
+#endif
     std::shared_ptr<HistoryPort> port=std::make_shared<HistoryPort>();
     MitaskaCore core{&storage,this};
     QuickReplyService replies{&core.settings()};
