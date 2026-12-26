@@ -13,6 +13,25 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: MitaskaDesktop
+      - name: Checkout pinned Telegram integration sources
+        uses: actions/checkout@v4
+        with:
+          repository: telegramdesktop/tdesktop
+          ref: be80088b699f1e9e3f1a1c1f9cc7302d97978441
+          path: upstream-check
+          persist-credentials: false
+          sparse-checkout: |
+            Telegram/SourceFiles/core
+            Telegram/SourceFiles/settings/sections
+            Telegram/SourceFiles/history
+            Telegram/SourceFiles/window
+            Telegram/SourceFiles/api
+            Telegram/SourceFiles/data
+            Telegram/Resources/winrc
+      - name: Verify integration applies to pinned revision
+        run: |
+          python MitaskaDesktop/native/apply.py upstream-check
+          git -C upstream-check diff --check
       - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends qt6-base-dev ninja-build
       - run: cmake -S MitaskaDesktop/modules -B build -G Ninja && cmake --build build -- -k 0
       - run: ctest --test-dir build --output-on-failure

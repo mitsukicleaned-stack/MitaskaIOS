@@ -75,18 +75,23 @@ Result<QString> QuickReplyService::add(const QString &name, const QString &short
     const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     replies_.append({id, name.trimmed(), shortcut, categoryId, text});
     auto saved = save();
-    if (!saved.ok()) return Result<QString>::failure(saved.error());
+    if (!saved.ok()) { replies_.removeLast(); return Result<QString>::failure(saved.error()); }
     return Result<QString>::success(id);
 }
 
 Result<void> QuickReplyService::update(const QuickReply &reply) {
     for (auto &current : replies_) {
         if (current.id != reply.id) continue;
-        if (reply.name.trimmed().isEmpty() || reply.text.isEmpty() ||
+        if (reply.name.trimmed().isEmpty() || reply.name.size() > 80 ||
+            reply.shortcut.size() > 64 || reply.text.isEmpty() || reply.text.size() > 100000 ||
             !categories_.contains(reply.categoryId))
             return Result<void>::failure(error(ErrorCode::InvalidArgument, "Invalid quick reply"));
+        const auto previous = current;
         current = reply;
-        return save();
+        current.name = current.name.trimmed();
+        auto saved = save();
+        if (!saved.ok()) current = previous;
+        return saved;
     }
     return Result<void>::failure(error(ErrorCode::NotFound, reply.id));
 }

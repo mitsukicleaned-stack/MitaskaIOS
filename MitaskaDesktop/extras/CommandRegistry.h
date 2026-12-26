@@ -12,6 +12,8 @@ public:
     bool registerCommand(Command command, QString *errorMessage = nullptr);
     bool unregisterCommand(const QString &id);
     void clear();
+    // Rebuild context-bound actions without resetting favourites or recents.
+    void clearRegisteredCommands();
 
     [[nodiscard]] QList<CommandMatch> search(
         const QString &accountKey,

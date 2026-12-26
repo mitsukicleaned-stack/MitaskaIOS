@@ -39,7 +39,7 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
     }
     Result<void> commitPreview(const AppearanceProfile &p) override { return showPreview(p); }
     void cancelPreview() override { if(panel) showPreview(look.current()); }
-    void attach(QDialog *d,QTabWidget *tabs,QVBoxLayout *layout) {
+    void attach(QDialog *d,QTabWidget *tabs,QVBoxLayout *) {
         panel=d;
         if(AppearanceService::validate(look.current()).ok()) showPreview(look.current());
         if(jump) {
@@ -115,9 +115,11 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
             if(look.preview(p,this).ok() && look.commit(this).ok()) apply->setText("Сохранено");
             else apply->setText("Ошибка сохранения");
         });
-        commands.clear();
+    }
+    void attachPalette(QDialog *d,QTabWidget *tabs,QVBoxLayout *layout) {
+        commands.clearRegisteredCommands();
         for(int i=0;i<tabs->count();++i) {
-            commands.registerCommand({QString::number(i),tabs->tabText(i),"Mitaska",{}, {},
+            commands.registerCommand({QStringLiteral("mitaska.tab.")+tabs->tabText(i),tabs->tabText(i),"Mitaska",{}, {},
                 [tabs,i]{tabs->setCurrentIndex(i);},{}});
         }
         auto palette=new CommandPaletteWidget(&commands,d);

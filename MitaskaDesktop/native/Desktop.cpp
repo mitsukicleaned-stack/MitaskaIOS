@@ -80,7 +80,11 @@ void observe(quint64 id,quint64 peer,Action action) {
         r.recording.mediaMessageReceived(a,c,c,action==Action::VoiceReceived?K::Voice:action==Action::RoundReceived?K::Round:K::Video);
     }
 }
-void open(quint64 id,quint64 peer,std::function<void(QString)> insert) {
+void closePanel(quint64 id) {
+    if(runtime && runtime->account==QString::number(id) && runtime->panel)
+        delete runtime->panel.data();
+}
+void open(quint64 id,quint64 peer,std::function<void(QString)> insert,bool context) {
     if(!runtime || runtime->account!=QString::number(id)) return;
     auto &r=*runtime;
     if(r.panel) {r.panel->raise();r.panel->activateWindow();return;}
@@ -104,46 +108,98 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert) {
     auto list=new QListWidget;
     list->setObjectName("quick-reply-list");
     v->addWidget(list);
-    auto refill=[&r,list,search]{
-        list->clear();
-        for(const auto &q:r.replies.search(search->text())) {
-            auto item=new QListWidgetItem(q.name,list);
-            item->setData(Qt::UserRole,q.id);
-            item->setToolTip(r.replies.preview(q.id).toHtmlEscaped());
-        }
-    };
-    refill();
-    QObject::connect(search,&QLineEdit::textChanged,d,refill);
     auto name=new QLineEdit;
+    name->setObjectName("quick-reply-name");
     name->setPlaceholderText("Название");
     v->addWidget(name);
     auto body=new QPlainTextEdit;
+    body->setObjectName("quick-reply-body");
     body->setPlaceholderText("Текст ответа");
     body->setMaximumHeight(88);
     v->addWidget(body);
     auto buttons=new QHBoxLayout;
     v->addLayout(buttons);
+    auto fresh=new QPushButton("Новый");
     auto add=new QPushButton("Сохранить");
     auto remove=new QPushButton("Удалить");
+    auto restore=new QPushButton("Восстановить");
     auto use=new QPushButton("Вставить");
-    for(auto b:{add,remove,use}) buttons->addWidget(b);
-    use->setEnabled(bool(insert));
-    auto status=new QLabel("В открытом чате нажмите Ctrl+Alt+M");
+    for(auto b:{fresh,add,use}) buttons->addWidget(b);
+    auto moreButtons=new QHBoxLayout;
+    v->addLayout(moreButtons);
+    for(auto b:{remove,restore}) moreButtons->addWidget(b);
+    auto status=new QLabel(insert
+        ? "Выберите шаблон или создайте новый. Вставка не отправляет сообщение."
+        : "В чате откройте меню ⋮ → Mitaska или нажмите Ctrl+Alt+M.");
+    status->setWordWrap(true);
     v->addWidget(status);
+    auto selected=[&r,list]() -> std::optional<QuickReply> {
+        const auto row=list->currentItem();
+        if(!row) return std::nullopt;
+        const auto id=row->data(Qt::UserRole).toString();
+        for(const auto &q:r.replies.search({})) if(q.id==id) return q;
+        return std::nullopt;
+    };
+    auto loadSelection=[=]{
+        const auto q=selected();
+        name->setText(q ? q->name : QString());
+        body->setPlainText(q ? q->text : QString());
+        remove->setEnabled(bool(q));
+        use->setEnabled(bool(q) && bool(insert));
+    };
+    auto refill=[&r,list,search,loadSelection]{
+        {
+            const QSignalBlocker blocker(list);
+            list->clear();
+            for(const auto &q:r.replies.search(search->text())) {
+                auto item=new QListWidgetItem(q.name,list);
+                item->setData(Qt::UserRole,q.id);
+                item->setToolTip(r.replies.preview(q.id).toHtmlEscaped());
+            }
+            list->setCurrentRow(-1);
+        }
+        loadSelection();
+    };
+    QObject::connect(list,&QListWidget::currentItemChanged,d,[=]{loadSelection();});
+    QObject::connect(search,&QLineEdit::textChanged,d,[=]{refill();});
+    QObject::connect(fresh,&QPushButton::clicked,d,[=]{
+        list->setCurrentRow(-1);
+        list->clearSelection();
+        loadSelection();
+        name->setFocus();
+    });
+    refill();
     QObject::connect(add,&QPushButton::clicked,d,[=,&r]{
-        if(!r.replies.add(name->text(),{},"general",body->toPlainText()).ok()){
+        auto q=selected();
+        bool saved;
+        if(q) {
+            q->name=name->text().trimmed();
+            q->text=body->toPlainText();
+            saved=r.replies.update(*q).ok();
+        } else {
+            saved=r.replies.add(name->text(),{},"general",body->toPlainText()).ok();
+        }
+        if(!saved){
             status->setText("Не удалось сохранить. Проверьте название и текст.");return;
         }
-        body->clear();name->clear();search->clear();refill();status->setText("Сохранено");
+        search->clear();refill();status->setText(q ? "Изменения сохранены" : "Сохранено");
     });
     QObject::connect(remove,&QPushButton::clicked,d,[=,&r]{
-        if(auto row=list->currentItem()) {
-            if(r.replies.remove(row->data(Qt::UserRole).toString()).ok()) refill();
+        if(const auto q=selected()) {
+            if(r.replies.remove(q->id).ok()) {
+                refill();status->setText("Удалено. Можно восстановить последний шаблон.");
+            } else status->setText("Не удалось удалить шаблон");
         }
     });
+    QObject::connect(restore,&QPushButton::clicked,d,[=,&r]{
+        if(r.replies.restoreLastRemoved().ok()){
+            search->clear();refill();status->setText("Шаблон восстановлен");
+        }else status->setText("Нет удалённого шаблона для восстановления");
+    });
     QObject::connect(use,&QPushButton::clicked,d,[=,&r]{
-        if(auto row=list->currentItem();row && insert) {
-            auto text=r.replies.preview(row->data(Qt::UserRole).toString());
+        if(const auto q=selected();q && insert) {
+            auto text=r.replies.preview(q->id);
+            if(text.isEmpty()){status->setText("Шаблон пуст");return;}
             d->close();insert(text);
         }
     });
@@ -198,9 +254,10 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert) {
             info->setText("Сохранено. История очищается при блокировке.");
         });
     }
-    if (!insert) r.navigation.jump={};
+    if (!context && !insert) r.navigation.jump={};
     r.navigation.attach(d,tabs,layout);
     r.local.attach(tabs,peer?QString::number(peer):QString(),r.navigation.current.title);
+    r.navigation.attachPalette(d,tabs,layout);
     if(insert && r.translate && r.downloads){
         auto buttons=new QHBoxLayout;layout->addLayout(buttons);
         auto translate=new QPushButton("Перевести черновик через Telegram");

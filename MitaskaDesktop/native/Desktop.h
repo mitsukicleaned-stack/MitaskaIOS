@@ -5,7 +5,8 @@ namespace MitaskaDesktop {
 enum class Action { Typing, Voice, Round, Video, Upload, Cancel, Incoming, VoiceReceived, RoundReceived, VideoReceived };
 void switchAccount(quint64 id);
 void observe(quint64 id,quint64 peer,Action action);
-void open(quint64 id,quint64 peer=0,std::function<void(QString)> insert={});
+void closePanel(quint64 id);
+void open(quint64 id,quint64 peer=0,std::function<void(QString)> insert={},bool context=false);
 }
 namespace MitaskaDesktop {
 void navigate(quint64 account, quint64 window, quint64 peer, QString name, int kind, qint64 message,

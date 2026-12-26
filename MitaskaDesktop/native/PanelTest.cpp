@@ -25,6 +25,11 @@ int main(int argc,char **argv) {
     MitaskaDesktop::open(123,42,[&](QString s){inserted=s;});
     QPointer<QDialog> dialog=runtime->panel;
     VERIFY(dialog);
+    auto tabs=dialog->findChild<QTabWidget*>();
+    VERIFY(tabs && tabs->count()==6);
+    VERIFY(runtime->navigation.commands.search("123","").size()==tabs->count());
+    VERIFY(!runtime->navigation.commands.search("123","Фокус").isEmpty());
+    VERIFY(!runtime->navigation.commands.search("123","Архив").isEmpty());
     auto click=[&](QString title){
         for(auto button:dialog->findChildren<QPushButton*>())
             if(button->text()==title){button->click();return true;}
@@ -63,7 +68,21 @@ int main(int argc,char **argv) {
     auto list=dialog->findChild<QListWidget*>("quick-reply-list");
     VERIFY(list && list->count()==1);
     list->setCurrentRow(0);
-    VERIFY(click("Вставить") && inserted=="你好, привет");
+    auto name=dialog->findChild<QLineEdit*>("quick-reply-name");
+    auto body=dialog->findChild<QPlainTextEdit*>("quick-reply-body");
+    VERIFY(name && body && name->text()=="test" && body->toPlainText()=="你好, привет");
+    name->setText("edited");
+    body->setPlainText("Изменено {date}");
+    VERIFY(click("Сохранить") && list->count()==1);
+    list->setCurrentRow(0);
+    VERIFY(name->text()=="edited" && body->toPlainText()=="Изменено {date}");
+    VERIFY(click("Удалить") && list->count()==0);
+    VERIFY(click("Восстановить") && list->count()==1);
+    list->setCurrentRow(0);
+    VERIFY(click("Новый") && name->text().isEmpty() && body->toPlainText().isEmpty());
+    list->setCurrentRow(0);
+    VERIFY(body->toPlainText()=="Изменено {date}");
+    VERIFY(click("Вставить") && inserted.startsWith("Изменено ") && !inserted.contains("{date}"));
     switchAccount(0);
     VERIFY(!dialog && !runtime);
     switchAccount(124);
@@ -75,6 +94,18 @@ int main(int argc,char **argv) {
     VERIFY(runtime->activity.history()->events("123","42").isEmpty());
     MitaskaDesktop::open(123);
     dialog=runtime->panel;
+    VERIFY(dialog);
+    tabs=dialog->findChild<QTabWidget*>();
+    VERIFY(tabs && tabs->count()==4);
+    VERIFY(runtime->navigation.commands.search("123","").size()==4);
+    runtime->navigation.commands.setFavorite("123","mitaska.tab.Фокус",true);
+    MitaskaDesktop::closePanel(123);
+    VERIFY(!dialog && !runtime->panel);
+    navigate(123,1,42,"contact",0,5,[](quint64,qint64,bool){return true;});
+    MitaskaDesktop::open(123,42,{},true);
+    dialog=runtime->panel;
+    VERIFY(dialog && dialog->findChild<QTabWidget*>()->count()==6);
+    VERIFY(runtime->navigation.commands.isFavorite("123","mitaska.tab.Фокус"));
     switchAccount(0);
     VERIFY(!dialog);
     return 0;

@@ -28,59 +28,103 @@ patch('settings/sections/settings_main.cpp',
             st::settingsButton, { &st::menuIconManage })->setClickedCallback([=] {
                 MitaskaDesktop::open(controller->session().uniqueId());
             });'''))
+patch('history/history_widget.h',
+('bool eventFilter(QObject *obj, QEvent *e) override;', '''bool mitaskaOpenPanel();
+    bool eventFilter(QObject *obj, QEvent *e) override;'''))
+patch('history/view/history_view_top_bar_widget.h',
+('void showPeerMenu();', '''void showPeerMenu();
+    void setMitaskaOpen(std::function<void()> callback) { _mitaskaOpen = std::move(callback); }'''),
+('base::unique_qptr<Ui::PopupMenu> _menu;', '''base::unique_qptr<Ui::PopupMenu> _menu;
+    std::function<void()> _mitaskaOpen;'''))
+patch('history/view/history_view_top_bar_widget.cpp',
+('Window::FillDialogsEntryMenu(_controller, _activeChat, addAction);','''Window::FillDialogsEntryMenu(_controller, _activeChat, addAction);
+    if (_mitaskaOpen) _menu->addAction(QStringLiteral("Mitaska"), [weak=QPointer<TopBarWidget>(this)] {
+        if (weak && weak->_mitaskaOpen) weak->_mitaskaOpen();
+    });'''))
 patch('history/history_widget.cpp',
 ('#include "history/history_widget.h"', '''#include "history/history_widget.h"
+#include <QShortcut>
 #include "boxes/translate_box.h"
 #include "info/info_memento.h"
 #include "info/downloads/info_downloads_widget.h"'''),
-('bool HistoryWidget::eventFilter(QObject *obj, QEvent *e) {','''bool HistoryWidget::eventFilter(QObject *obj, QEvent *e) {
-    if (e->type()==QEvent::KeyPress && _peer && _field && _field->isVisible()) {
+('_field->rawTextEdit()->installEventFilter(this);','''_field->rawTextEdit()->installEventFilter(this);
+    // Qt shortcut matching and an explicit chat menu entry both use the same
+    // context-aware entry. The menu is independent of keyboard layout/AltGr.
+    const auto mitaskaShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+M")), this);
+    mitaskaShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    QObject::connect(mitaskaShortcut, &QShortcut::activated, this, [=] { mitaskaOpenPanel(); });
+    _topBar->setMitaskaOpen([=] { mitaskaOpenPanel(); });'''),
+('bool HistoryWidget::eventFilter(QObject *obj, QEvent *e) {','''bool HistoryWidget::mitaskaOpenPanel() {
+    if (!_peer || !_history || !isVisible()) return false;
+    const auto canInsert = _field && _field->isVisible() && _canSendTexts
+        && !_editMsgId && !_draftHeldWithoutField && !shouldShowRichDraftPreview();
+    // A settings-only dialog must not swallow a new chat-context request.
+    MitaskaDesktop::closePanel(session().uniqueId());
+    const auto peerId=_peer->id;
+    const auto cursor=canInsert ? _field->textCursor() : QTextCursor();
+    const auto revision=canInsert ? cursor.document()->revision() : -1;
+    const auto top=(_history && _history->scrollTopItem)
+        ? _history->scrollTopItem->data().get()
+        : (_history ? _history->lastMessage() : nullptr);
+    const auto message=(top && top->isRegular() && top->allowsForward() && !top->ttlDestroyAt())
+        ? top->id.bare : 0;
+    MitaskaDesktop::navigate(session().uniqueId(),quintptr(this),peerId.value,_peer->name(),
+        _peer->isUser()?(_peer->isBot()?3:0):(_peer->isBroadcast()?2:1),message,
+        [weak=QPointer<HistoryWidget>(this)](quint64 raw,qint64 msg,bool go) {
+            if(!weak || !raw) return false;
+            const auto peer=PeerId(raw);
+            if(msg) {
+                const auto item=weak->session().data().message(FullMsgId(peer,MsgId(msg)));
+                if(!item || !item->isRegular() || !item->allowsForward() || item->ttlDestroyAt()) return false;
+            }
+            if(go) weak->controller()->showPeerHistory(peer,Window::SectionShow::Way::Forward,
+                msg?MsgId(msg):ShowAtUnreadMsgId);
+            return true;
+        });
+    MitaskaDesktop::tools(session().uniqueId(),
+        [weak=QPointer<HistoryWidget>(this),peerId,revision] {
+            if(!weak || !weak->_peer || weak->_peer->id!=peerId || !weak->_field
+                || weak->_field->textCursor().document()->revision()!=revision) return;
+            const auto text=weak->_field->getTextWithTags().text;
+            if(text.trimmed().isEmpty())return;
+            weak->controller()->show(Box(Ui::TranslateBox,weak->_history->peer,
+                MsgId(),TextWithEntities{text,{}},false));
+        }, [weak=QPointer<HistoryWidget>(this)] {
+            if(weak) weak->controller()->showSection(Info::Downloads::Make(weak->session().user()));
+        });
+    std::function<void(QString)> insert;
+    if (canInsert) insert=[=, weak=QPointer<HistoryWidget>(this)](QString text) {
+            if (!weak || !weak->_peer || weak->_peer->id!=peerId ||
+                !weak->_field || !weak->_field->isVisible() || !weak->_canSendTexts
+                || weak->_editMsgId || weak->shouldShowRichDraftPreview()) return;
+            auto current=weak->_field->textCursor();
+            if(current.document()==cursor.document() && current.document()->revision()==revision
+                && current.position()==cursor.position() && current.anchor()==cursor.anchor())
+                weak->insertTextAtCursor(text);
+        };
+    MitaskaDesktop::open(session().uniqueId(), _peer->isUser()?peerId.value:0,
+        std::move(insert),true);
+    return true;
+}
+
+bool HistoryWidget::eventFilter(QObject *obj, QEvent *e) {
+    if (_peer && _field && obj == _field->rawTextEdit() &&
+        (e->type()==QEvent::KeyPress || e->type()==QEvent::ShortcutOverride)) {
         const auto k=static_cast<QKeyEvent*>(e);
-        if (k->key()==Qt::Key_M && k->modifiers()==(Qt::ControlModifier | Qt::AltModifier)) {
-            const auto peerId=_peer->id;
-            const auto cursor=_field->textCursor();
-            const auto revision=cursor.document()->revision();
-            const auto top=(_history && _history->scrollTopItem)
-                ? _history->scrollTopItem->data().get()
-                : (_history ? _history->lastMessage() : nullptr);
-            const auto message=(top && top->isRegular() && top->allowsForward() && !top->ttlDestroyAt())
-                ? top->id.bare : 0;
-            MitaskaDesktop::navigate(session().uniqueId(),quintptr(this),peerId.value,_peer->name(),
-                _peer->isUser()?(_peer->isBot()?3:0):(_peer->isBroadcast()?2:1),message,
-                [weak=QPointer<HistoryWidget>(this)](quint64 raw,qint64 msg,bool go) {
-                    if(!weak || !raw) return false;
-                    const auto peer=PeerId(raw);
-                    if(msg) {
-                        const auto item=weak->session().data().message(FullMsgId(peer,MsgId(msg)));
-                        if(!item || !item->isRegular() || !item->allowsForward() || item->ttlDestroyAt()) return false;
-                    }
-                    if(go) weak->controller()->showPeerHistory(peer,Window::SectionShow::Way::Forward,
-                        msg?MsgId(msg):ShowAtUnreadMsgId);
-                    return true;
-                });
-            MitaskaDesktop::tools(session().uniqueId(),
-                [weak=QPointer<HistoryWidget>(this),peerId,revision] {
-                    if(!weak || !weak->_peer || weak->_peer->id!=peerId || !weak->_field
-                        || weak->_field->textCursor().document()->revision()!=revision) return;
-                    const auto text=weak->_field->getTextWithTags().text;
-                    if(text.trimmed().isEmpty())return;
-                    weak->controller()->show(Box(Ui::TranslateBox,weak->_history->peer,
-                        MsgId(),TextWithEntities{text,{}},false));
-                }, [weak=QPointer<HistoryWidget>(this)] {
-                    if(weak) weak->controller()->showSection(Info::Downloads::Make(weak->session().user()));
-                });
-            MitaskaDesktop::open(session().uniqueId(), _peer->isUser()?peerId.value:0,
-                [=, weak=QPointer<HistoryWidget>(this)](QString text) {
-                    if (!weak || !weak->_peer || weak->_peer->id!=peerId ||
-                        !weak->_field || !weak->_field->isVisible()) return;
-                    auto current=weak->_field->textCursor();
-                    if(current.document()==cursor.document() && current.document()->revision()==revision
-                        && current.position()==cursor.position() && current.anchor()==cursor.anchor())
-                        current.insertText(text);
-                });
+        if (k->key()==Qt::Key_M &&
+            (k->modifiers() & kCommonModifiers)==(Qt::ControlModifier | Qt::AltModifier)) {
+            if (e->type()==QEvent::ShortcutOverride) {
+                e->accept();
+                return true;
+            }
+            if (!k->isAutoRepeat()) mitaskaOpenPanel();
             return true;
         }
     }'''))
+patch('window/main_window.cpp',
+('const auto title = user.isEmpty() ? u"Telegram"_q : user;',
+ 'const auto title = user.isEmpty() ? u"Mitaska"_q : user;'),
+('setTitle(text);','setTitle(text.startsWith(u"Mitaska"_q) ? text : u"Mitaska · "_q + text);'))
 anchor='session().data().sendActionManager().registerFor('
 patch('api/api_updates.cpp',(anchor,'''if (when && peer->isUser() && peerId==fromId) {
         using MAction = MitaskaDesktop::Action;
@@ -124,6 +168,17 @@ patch('data/data_session.cpp',
         MitaskaDesktop::observe(session().uniqueId(),item->history()->peer->id.value,kind);
     }
     _newItemAdded.fire_copy(item);'''))
+resource = root / 'Resources/winrc/Telegram.rc'
+resource_text = resource.read_text(encoding='utf-8-sig')
+for before, after in [
+    ('VALUE "FileDescription", "Telegram Desktop"', 'VALUE "FileDescription", "Mitaska Desktop (unofficial Telegram client)"'),
+    ('VALUE "ProductName", "Telegram Desktop"', 'VALUE "ProductName", "Mitaska Desktop"'),
+    ('VALUE "CompanyName", "Telegram FZ-LLC"', 'VALUE "CompanyName", "Mitaska project"'),
+]:
+    if resource_text.count(before) != 1:
+        raise RuntimeError((str(resource),before))
+    resource_text = resource_text.replace(before,after)
+resource.write_text(resource_text,encoding='utf-8-sig')
 with (root/'CMakeLists.txt').open('a') as f:
     f.write("""
 add_subdirectory(Mitaska/modules mitaska-build)

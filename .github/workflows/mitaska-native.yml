@@ -3,7 +3,13 @@ name: Mitaska native desktop x64
 on:
   push:
     branches: [feature/mitaska-proxy-engine]
-    paths: ['.github/workflows/mitaska-native.yml']
+    paths:
+      - '.github/workflows/mitaska-native.yml'
+      - 'MitaskaDesktop/native/**'
+      - 'MitaskaDesktop/modules/**'
+      - 'MitaskaDesktop/history/**'
+      - 'MitaskaDesktop/extras/**'
+      - 'MitaskaDesktop/portable/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -228,3 +234,55 @@ jobs:
           name: Mitaska-native-template
           path: artifact\
           retention-days: 1
+
+      - name: Package native binary from this build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path package | Out-Null
+          Move-Item artifact/Mitaska.exe package/Mitaska.bin
+          $digest = (Get-FileHash package/Mitaska.bin -Algorithm SHA256).Hash
+          (Get-Content bridge/MitaskaDesktop/portable/Setup.cs -Raw).Replace("EXE_DIGEST",$digest) | Set-Content Setup.cs -Encoding utf8BOM
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /platform:x64 /optimize+ /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Windows.Forms.dll /out:package\Setup.exe Setup.cs
+          if ($LASTEXITCODE) { throw 'Setup build failed' }
+          @{
+            sourceCommit = $env:GITHUB_SHA
+            upstreamCommit = 'be80088b699f1e9e3f1a1c1f9cc7302d97978441'
+            nativeTemplateSha256 = $digest
+            buildRun = $env:GITHUB_RUN_ID
+          } | ConvertTo-Json | Set-Content package/BuildInfo.json -Encoding utf8
+
+      - name: Smoke test portable installation with synthetic configuration
+        shell: pwsh
+        run: |
+          Push-Location package
+          try {
+            '{"id":98765432,"hash":"00112233445566778899aabbccddeeff"}' | Set-Content client.json
+            .\Setup.exe --self-test
+            if ($LASTEXITCODE) { throw 'Template verification failed' }
+            $p = Start-Process .\Mitaska.exe -PassThru
+            try {
+              for ($i=0; $i -lt 50; $i++) {
+                Start-Sleep -Seconds 1
+                $p.Refresh()
+                if ($p.HasExited) { throw "Exited $($p.ExitCode)" }
+                if ($p.MainWindowHandle -ne 0) { break }
+              }
+              if (!$p.MainWindowHandle -or !$p.Responding) { throw 'No responsive window' }
+              Write-Host "Responsive startup: $($p.MainWindowTitle)"
+            } finally {
+              if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() }
+            }
+          } finally {
+            Remove-Item -LiteralPath client.json,Mitaska.exe -ErrorAction SilentlyContinue
+            Pop-Location
+          }
+
+      - uses: actions/upload-artifact@v7
+        name: Upload same-revision portable client
+        with:
+          name: Mitaska-Desktop-x64
+          path: |
+            package/Setup.exe
+            package/Mitaska.bin
+            package/BuildInfo.json
+          retention-days: 30

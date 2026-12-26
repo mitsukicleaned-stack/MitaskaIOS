@@ -57,6 +57,11 @@ bool CommandRegistry::unregisterCommand(const QString &id) {
     return removed;
 }
 
+void CommandRegistry::clearRegisteredCommands() {
+    m_commands.clear();
+    m_lastError.clear();
+}
+
 void CommandRegistry::clear() {
     m_commands.clear();
     m_favorites.clear();
