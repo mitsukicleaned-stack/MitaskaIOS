@@ -228,6 +228,31 @@ QStringList CommandRegistry::recents(const QString &account) const {
     return m_recents.value(accountKey(account));
 }
 
+QStringList CommandRegistry::savedFavorites(const QString &account) const {
+    auto result=m_favorites.value(accountKey(account)).values();
+    std::sort(result.begin(),result.end());
+    return result;
+}
+
+void CommandRegistry::restoreSavedPreferences(const QString &account,const QStringList &favorites,
+        const QStringList &recents) {
+    // Context menus are registered after account state is loaded.
+    QSet<QString> favoriteSet;
+    for (const auto &id:favorites) {
+        if (id.isEmpty() || id.size()>128) continue;
+        favoriteSet.insert(id);
+        if (favoriteSet.size()>=64) break;
+    }
+    QStringList recentList;
+    for (const auto &id:recents) {
+        if (id.isEmpty() || id.size()>128 || recentList.contains(id)) continue;
+        recentList.append(id);
+        if (recentList.size()>=kMaximumRecents) break;
+    }
+    m_favorites.insert(accountKey(account),favoriteSet);
+    m_recents.insert(accountKey(account),recentList);
+}
+
 void CommandRegistry::replaceFavorites(
         const QString &account,
         const QStringList &ids) {

@@ -51,6 +51,7 @@ public:
 class TranslatorService : public QObject {
 public:
     explicit TranslatorService(SettingsManager *settings);
+    ~TranslatorService() override;
     void reload();
     void cancelAll();
     Result<quint64> translateIncoming(const IncomingMessageKey &key, const QString &text,
@@ -62,6 +63,7 @@ public:
 
 private:
     bool consent(ITranslationProvider *provider);
+    void pruneDeadProviders();
     quint64 next_ = 1;
     SettingsManager *settings_;
     QHash<quint64, QPointer<ITranslationProvider>> pending_;

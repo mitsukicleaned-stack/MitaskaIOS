@@ -55,6 +55,7 @@ public:
         const QString &accountKey,
         const QString &chatKey) const;
 
+    void clearChat(const QString &accountKey,const QString &chatKey);
     void clearAccount(const QString &accountKey);
     void clearAll();
     [[nodiscard]] QString lastError() const;

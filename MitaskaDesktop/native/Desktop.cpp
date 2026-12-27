@@ -46,7 +46,10 @@ struct Runtime : IMitaskaHost {
     }
     void apply(const QString &chat) {
         auto data=prefs.value(chat).toObject();
-        activity.setChatSettings(account,chat,{data.value("typing").toBool(),24,100});
+        const auto typingEnabled=data.value("typing").toBool();
+        activity.setChatSettings(account,chat,{typingEnabled,24,100});
+        if (!typingEnabled) activity.clearChat(account,chat);
+        if (!data.value("recording").toBool()) recording.clearChat(account,chat);
         auto zone=data.value("zone").toString();
         if(!zone.isEmpty()) clock.setContactSettings(account,chat,{zone});
         else clock.clearContact(account,chat);
@@ -92,7 +95,7 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert,bool conte
     d->setAttribute(Qt::WA_DeleteOnClose);
     r.panel=d;
     d->setWindowTitle("Mitaska Desktop");
-    d->resize(500,570);
+    d->resize(560,710);
     auto layout=new QVBoxLayout(d);
     auto title=new QLabel("Mitaska",d);
     title->setStyleSheet("font-size:22px;font-weight:600;padding:8px");
@@ -105,6 +108,9 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert,bool conte
     auto search=new QLineEdit;
     search->setPlaceholderText("Поиск шаблонов");
     v->addWidget(search);
+    auto filter=new QComboBox;
+    filter->setObjectName("quick-reply-filter");
+    v->addWidget(filter);
     auto list=new QListWidget;
     list->setObjectName("quick-reply-list");
     v->addWidget(list);
@@ -112,6 +118,17 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert,bool conte
     name->setObjectName("quick-reply-name");
     name->setPlaceholderText("Название");
     v->addWidget(name);
+    auto alias=new QLineEdit;
+    alias->setObjectName("quick-reply-alias");
+    alias->setPlaceholderText("Короткое имя для поиска (необязательно)");
+    v->addWidget(alias);
+    auto categoryRow=new QHBoxLayout;
+    auto category=new QComboBox;
+    category->setObjectName("quick-reply-category");
+    categoryRow->addWidget(category,1);
+    auto newCategory=new QPushButton("Новая категория");
+    categoryRow->addWidget(newCategory);
+    v->addLayout(categoryRow);
     auto body=new QPlainTextEdit;
     body->setObjectName("quick-reply-body");
     body->setPlaceholderText("Текст ответа");
@@ -140,18 +157,40 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert,bool conte
         for(const auto &q:r.replies.search({})) if(q.id==id) return q;
         return std::nullopt;
     };
+    auto fillCategories=[&r,filter,category]{
+        const auto priorFilter=filter->currentData().toString();
+        const auto priorCategory=category->currentData().toString();
+        const QSignalBlocker blockFilter(filter),blockCategory(category);
+        filter->clear();filter->addItem("Все категории",QString());
+        category->clear();
+        const auto categories=r.replies.categories();
+        auto ids=categories.keys();
+        std::sort(ids.begin(),ids.end(),[&](const QString&a,const QString&b){
+            if (a=="general" || b=="general") return a=="general" && b!="general";
+            return QString::localeAwareCompare(categories.value(a),categories.value(b))<0;
+        });
+        for (const auto &id:ids) {
+            const auto label=id=="general" ? QStringLiteral("Общие") : categories.value(id);
+            filter->addItem(label,id);category->addItem(label,id);
+        }
+        filter->setCurrentIndex(qMax(0,filter->findData(priorFilter)));
+        category->setCurrentIndex(qMax(0,category->findData(priorCategory)));
+    };
+    fillCategories();
     auto loadSelection=[=]{
         const auto q=selected();
         name->setText(q ? q->name : QString());
+        alias->setText(q ? q->shortcut : QString());
+        category->setCurrentIndex(qMax(0,category->findData(q?q->categoryId:QStringLiteral("general"))));
         body->setPlainText(q ? q->text : QString());
         remove->setEnabled(bool(q));
         use->setEnabled(bool(q) && bool(insert));
     };
-    auto refill=[&r,list,search,loadSelection]{
+    auto refill=[&r,list,search,filter,loadSelection]{
         {
             const QSignalBlocker blocker(list);
             list->clear();
-            for(const auto &q:r.replies.search(search->text())) {
+            for(const auto &q:r.replies.search(search->text(),filter->currentData().toString())) {
                 auto item=new QListWidgetItem(q.name,list);
                 item->setData(Qt::UserRole,q.id);
                 item->setToolTip(r.replies.preview(q.id).toHtmlEscaped());
@@ -162,6 +201,17 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert,bool conte
     };
     QObject::connect(list,&QListWidget::currentItemChanged,d,[=]{loadSelection();});
     QObject::connect(search,&QLineEdit::textChanged,d,[=]{refill();});
+    QObject::connect(filter,&QComboBox::currentIndexChanged,d,[=]{refill();});
+    QObject::connect(newCategory,&QPushButton::clicked,d,[=,&r]{
+        bool ok=false;
+        const auto label=QInputDialog::getText(d,"Mitaska","Название категории",QLineEdit::Normal,{},&ok);
+        if (!ok) return;
+        const auto added=r.replies.addCategory(label);
+        if (!added.ok()) {status->setText("Не удалось создать категорию");return;}
+        fillCategories();
+        category->setCurrentIndex(category->findData(added.value()));
+        status->setText("Категория создана");
+    });
     QObject::connect(fresh,&QPushButton::clicked,d,[=]{
         list->setCurrentRow(-1);
         list->clearSelection();
@@ -174,15 +224,17 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert,bool conte
         bool saved;
         if(q) {
             q->name=name->text().trimmed();
+            q->shortcut=alias->text().trimmed();
+            q->categoryId=category->currentData().toString();
             q->text=body->toPlainText();
             saved=r.replies.update(*q).ok();
         } else {
-            saved=r.replies.add(name->text(),{},"general",body->toPlainText()).ok();
+            saved=r.replies.add(name->text(),alias->text().trimmed(),category->currentData().toString(),body->toPlainText()).ok();
         }
         if(!saved){
             status->setText("Не удалось сохранить. Проверьте название и текст.");return;
         }
-        search->clear();refill();status->setText(q ? "Изменения сохранены" : "Сохранено");
+        search->clear();filter->setCurrentIndex(0);refill();status->setText(q ? "Изменения сохранены" : "Сохранено");
     });
     QObject::connect(remove,&QPushButton::clicked,d,[=,&r]{
         if(const auto q=selected()) {
@@ -193,7 +245,7 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert,bool conte
     });
     QObject::connect(restore,&QPushButton::clicked,d,[=,&r]{
         if(r.replies.restoreLastRemoved().ok()){
-            search->clear();refill();status->setText("Шаблон восстановлен");
+            search->clear();filter->setCurrentIndex(0);refill();status->setText("Шаблон восстановлен");
         }else status->setText("Нет удалённого шаблона для восстановления");
     });
     QObject::connect(use,&QPushButton::clicked,d,[=,&r]{
@@ -214,7 +266,7 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert,bool conte
         typing->setChecked(saved.value("typing").toBool());
         recording->setChecked(saved.value("recording").toBool());
         form->addWidget(typing);form->addWidget(recording);
-        auto info=new QLabel("Только в памяти, до 24 часов. Длительность приблизительна.");
+        auto info=new QLabel("Только в памяти, до 24 часов. Длительность приблизительна. Отключение очищает историю выбранной функции.");
         info->setWordWrap(true);form->addWidget(info);
         auto zone=new QComboBox;
         zone->addItem("Без часового пояса",QString());

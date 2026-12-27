@@ -302,6 +302,16 @@ QList<ActiveRecording> RecordingTracker::activeRecordings(
     return result;
 }
 
+void RecordingTracker::clearChat(const QString &accountKey,const QString &chatKey) {
+    for (auto it=m_sessions.begin();it!=m_sessions.end();) {
+        if (it.value().accountKey==accountKey && it.value().chatKey==chatKey)
+            it=m_sessions.erase(it);
+        else ++it;
+    }
+    m_history.clearChat(accountKey,chatKey);
+    emit changed(accountKey,chatKey);
+}
+
 void RecordingTracker::clearAccount(const QString &accountKey) {
     for (auto it = m_sessions.begin(); it != m_sessions.end();) {
         if (it.value().accountKey == accountKey) {

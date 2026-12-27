@@ -22,6 +22,7 @@ public:
 
 signals:
     void commandError(const QString &message);
+    void preferencesChanged();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;

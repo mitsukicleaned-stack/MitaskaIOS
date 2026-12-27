@@ -59,12 +59,18 @@ Result<QString> QuickReplyService::addCategory(const QString &name) {
     const auto trimmed = name.trimmed();
     if (trimmed.isEmpty() || trimmed.size() > 60 || categories_.size() >= 100)
         return Result<QString>::failure(error(ErrorCode::InvalidArgument, "Invalid category"));
+    for (const auto &existing:categories_) {
+        if (existing.compare(trimmed,Qt::CaseInsensitive)==0)
+            return Result<QString>::failure(error(ErrorCode::AlreadyExists,"Category already exists"));
+    }
     const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     categories_.insert(id, trimmed);
     auto saved = save();
     if (!saved.ok()) { categories_.remove(id); return Result<QString>::failure(saved.error()); }
     return Result<QString>::success(id);
 }
+
+QHash<QString,QString> QuickReplyService::categories() const {return categories_;}
 
 Result<QString> QuickReplyService::add(const QString &name, const QString &shortcut,
         const QString &categoryId, const QString &text) {

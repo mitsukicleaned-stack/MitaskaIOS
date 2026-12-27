@@ -40,6 +40,10 @@ public:
 
     [[nodiscard]] QStringList favorites(const QString &accountKey) const;
     [[nodiscard]] QStringList recents(const QString &accountKey) const;
+    // Keep preferences for context-only commands while their current action is absent.
+    [[nodiscard]] QStringList savedFavorites(const QString &accountKey) const;
+    void restoreSavedPreferences(const QString &accountKey,const QStringList &favorites,
+        const QStringList &recents);
 
     void replaceFavorites(
         const QString &accountKey,

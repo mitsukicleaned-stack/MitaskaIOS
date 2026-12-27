@@ -138,10 +138,10 @@ QJsonValue SettingsManager::value(SettingScope scope, const QString &key) const 
 
 Result<void> SettingsManager::save(SettingScope scope) {
     if (scope == SettingScope::Device)
-        return storage_->write(kDeviceKey, serialize(device_, 1));
+        return storage_->write(kDeviceKey, serialize(device_, schemas_.value(kDeviceKey).version));
     if (accountId_.isEmpty())
         return Result<void>::failure(error(ErrorCode::State, "No unlocked account"));
-    return storage_->write(accountKey(), serialize(account_, 1));
+    return storage_->write(accountKey(), serialize(account_, schemas_.value("mitaska.settings.account.v1").version));
 }
 
 Result<void> SettingsManager::set(

@@ -13,7 +13,8 @@ QString normalized(QString language) {
 
 QString keyOf(const IncomingMessageKey &key) {
     return key.accountId + QLatin1Char(':') + key.peerId + QLatin1Char(':') +
-        key.topicId + QLatin1Char(':') + QString::number(key.messageId);
+        key.topicId + QLatin1Char(':') + QString::number(key.messageId)
+        + QLatin1Char(':') + QString::number(key.contentRevision);
 }
 
 QString keyOf(const DraftTranslationTarget &key) {
@@ -23,6 +24,14 @@ QString keyOf(const DraftTranslationTarget &key) {
 } // namespace
 
 TranslatorService::TranslatorService(SettingsManager *settings) : settings_(settings) {}
+TranslatorService::~TranslatorService() { cancelAll(); }
+
+void TranslatorService::pruneDeadProviders() {
+    for (auto it=pending_.begin();it!=pending_.end();) {
+        if (!it.value()) it=pending_.erase(it);
+        else ++it;
+    }
+}
 
 void TranslatorService::reload() {
     cancelAll();
@@ -48,6 +57,7 @@ bool TranslatorService::consent(ITranslationProvider *provider) {
 Result<quint64> TranslatorService::translateIncoming(const IncomingMessageKey &key,
         const QString &text, const QString &targetLanguage, ITranslationProvider *provider,
         ITranslationEditor *editor) {
+    pruneDeadProviders();
     const auto target = normalized(targetLanguage);
     if (!provider || !editor || key.accountId != settings_->accountId() ||
         !editor->incomingValid(key) || text.isEmpty() || text.size() > 200000 ||
@@ -57,10 +67,13 @@ Result<quint64> TranslatorService::translateIncoming(const IncomingMessageKey &k
     const auto id = next_++;
     pending_.insert(id, provider);
     provider->translate(id, text, "auto", target,
-        [this, guard=QPointer<TranslatorService>(this), id, key, editor=QPointer<ITranslationEditor>(editor)](quint64, Result<QString> result) mutable {
-            if (!guard || !pending_.remove(id) || !editor || !editor->incomingValid(key)) return;
-            if (result.ok()) {
-                incoming_.insert(keyOf(key), result.value());
+        [this, guard=QPointer<TranslatorService>(this), id, key, editor=QPointer<ITranslationEditor>(editor)](quint64 returnedId, Result<QString> result) mutable {
+            if (!guard || !pending_.remove(id) || returnedId!=id || !editor
+                || key.accountId!=settings_->accountId() || !editor->incomingValid(key)) return;
+            if (result.ok() && result.value().size()<=200000) {
+                const auto cacheKey=keyOf(key);
+                if (incoming_.size()>=64 && !incoming_.contains(cacheKey)) incoming_.erase(incoming_.begin());
+                incoming_.insert(cacheKey, result.value());
                 editor->showIncoming(key, result.value());
             }
         });
@@ -70,6 +83,7 @@ Result<quint64> TranslatorService::translateIncoming(const IncomingMessageKey &k
 Result<quint64> TranslatorService::translateDraft(const DraftTranslationTarget &target,
         const QString &text, const QString &targetLanguage, ITranslationProvider *provider,
         ITranslationEditor *editor) {
+    pruneDeadProviders();
     const auto language = normalized(targetLanguage);
     if (!provider || !editor || target.accountId != settings_->accountId() ||
         !editor->draftValid(target) || text.isEmpty() || text.size() > 200000 ||
@@ -79,9 +93,10 @@ Result<quint64> TranslatorService::translateDraft(const DraftTranslationTarget &
     const auto id = next_++;
     pending_.insert(id, provider);
     provider->translate(id, text, "auto", language,
-        [this, guard=QPointer<TranslatorService>(this), id, target, editor=QPointer<ITranslationEditor>(editor)](quint64, Result<QString> result) mutable {
-            if (!guard || !pending_.remove(id) || !editor || !editor->draftValid(target)) return;
-            if (result.ok()) {
+        [this, guard=QPointer<TranslatorService>(this), id, target, editor=QPointer<ITranslationEditor>(editor)](quint64 returnedId, Result<QString> result) mutable {
+            if (!guard || !pending_.remove(id) || returnedId!=id || !editor
+                || target.accountId!=settings_->accountId() || !editor->draftValid(target)) return;
+            if (result.ok() && result.value().size()<=200000) {
                 const auto key = keyOf(target);
                 if (drafts_.size() >= 16 && !drafts_.contains(key)) drafts_.erase(drafts_.begin());
                 drafts_.insert(key, result.value());
@@ -101,6 +116,7 @@ Result<void> TranslatorService::insertDraft(
 }
 
 void TranslatorService::showOriginal(const IncomingMessageKey &key, ITranslationEditor *editor) {
+    if (key.accountId!=settings_->accountId()) return;
     incoming_.remove(keyOf(key));
     if (editor && editor->incomingValid(key)) editor->showOriginal(key);
 }

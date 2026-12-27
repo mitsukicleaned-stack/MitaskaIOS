@@ -48,6 +48,8 @@ int main(int argc,char **argv) {
     VERIFY(!destroyed.matches(composer.textCursor()));
     switchAccount(123);
     VERIFY(runtime);
+    const auto categoryId=runtime->replies.addCategory("QA category");
+    VERIFY(categoryId.ok());
     QString inserted;
     navigate(123,1,42,"contact",0,5,[](quint64,qint64,bool){return true;});
     updateFolders(123,{{42,"contact",0,false,false,true,true,true,false,10},
@@ -103,8 +105,20 @@ int main(int argc,char **argv) {
     VERIFY(runtime->recording.history()->events("123","42").size()==1);
     observe(124,42,Action::Typing);observe(124,42,Action::Cancel);
     VERIFY(runtime->activity.history()->events("123","42").size()==1);
+    for(auto box:boxes) if(box->text().startsWith("Показывать")) box->setChecked(false);
+    VERIFY(click("Применить"));
+    VERIFY(runtime->activity.history()->events("123","42").isEmpty());
+    VERIFY(runtime->recording.history()->events("123","42").isEmpty());
+    observe(123,42,Action::Voice);observe(123,42,Action::Cancel);
+    VERIFY(runtime->recording.history()->events("123","42").isEmpty());
     for(auto edit:dialog->findChildren<QLineEdit*>())
         if(edit->placeholderText()=="Название") edit->setText("test");
+    auto alias=dialog->findChild<QLineEdit*>("quick-reply-alias");
+    auto category=dialog->findChild<QComboBox*>("quick-reply-category");
+    auto filter=dialog->findChild<QComboBox*>("quick-reply-filter");
+    VERIFY(alias && category && filter);
+    alias->setText("/qa");
+    category->setCurrentIndex(category->findData(categoryId.value()));
     dialog->findChild<QPlainTextEdit*>()->setPlainText("你好, привет");
     VERIFY(click("Сохранить"));
     auto list=dialog->findChild<QListWidget*>("quick-reply-list");
@@ -113,6 +127,13 @@ int main(int argc,char **argv) {
     auto name=dialog->findChild<QLineEdit*>("quick-reply-name");
     auto body=dialog->findChild<QPlainTextEdit*>("quick-reply-body");
     VERIFY(name && body && name->text()=="test" && body->toPlainText()=="你好, привет");
+    VERIFY(alias->text()=="/qa" && category->currentData().toString()==categoryId.value());
+    VERIFY(runtime->replies.search("/qa",categoryId.value()).size()==1);
+    filter->setCurrentIndex(filter->findData("general"));
+    VERIFY(list->count()==0);
+    filter->setCurrentIndex(filter->findData(categoryId.value()));
+    VERIFY(list->count()==1);
+    list->setCurrentRow(0);
     name->setText("edited");
     body->setPlainText("Изменено {date}");
     VERIFY(click("Сохранить") && list->count()==1);
@@ -142,7 +163,19 @@ int main(int argc,char **argv) {
     tabs=dialog->findChild<QTabWidget*>();
     VERIFY(tabs && tabs->count()==4);
     VERIFY(runtime->navigation.commands.search("123","").size()==4);
-    runtime->navigation.commands.setFavorite("123","mitaska.tab.Фокус",true);
+    auto palette=dialog->findChild<CommandPaletteWidget*>();
+    VERIFY(palette);
+    palette->openForAccount("123");
+    auto resultList=palette->findChild<QListWidget*>();
+    VERIFY(resultList);
+    for (int i=0;i<resultList->count();++i) {
+        if (resultList->item(i)->data(Qt::UserRole).toString()=="mitaska.tab.Фокус")
+            resultList->setCurrentRow(i);
+    }
+    QKeyEvent favoriteKey(QEvent::KeyPress,Qt::Key_F2,Qt::NoModifier);
+    QCoreApplication::sendEvent(resultList,&favoriteKey);
+    VERIFY(runtime->navigation.commands.isFavorite("123","mitaska.tab.Фокус"));
+    palette->close();
     MitaskaDesktop::closePanel(123);
     VERIFY(!dialog && !runtime->panel);
     navigate(123,1,42,"contact",0,5,[](quint64,qint64,bool){return true;});
@@ -165,5 +198,10 @@ int main(int argc,char **argv) {
     VERIFY(!nav.rewind.move("window-B",other,D::Back,available));
     switchAccount(0);
     VERIFY(!runtime);
+    switchAccount(123);
+    VERIFY(runtime && runtime->navigation.commands.savedFavorites("123").contains("mitaska.tab.Фокус"));
+    switchAccount(124);
+    VERIFY(runtime && runtime->navigation.commands.savedFavorites("124").isEmpty());
+    switchAccount(0);
     return 0;
 }

@@ -1,4 +1,7 @@
 #pragma once
+#include <QSaveFile>
+#include <QFileDialog>
+#include <QColorDialog>
 #include "../modules/SmartBookmarks.h"
 #include "../modules/SmartFolders.h"
 #include "../modules/AppearanceEngine.h"
@@ -24,6 +27,12 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
         marks.reload();look.reload();folders.reset(settings->accountId(),{});
         rewind.session(settings->accountId());
         lastPoints.clear();skipLeave.clear();
+        const auto prefs=settings->value(SettingScope::Account,"palettePreferences").toObject();
+        auto favorites=prefs.value("favorites").toVariant().toStringList();
+        auto recents=prefs.value("recents").toVariant().toStringList();
+        favorites.removeIf([](const QString &id){return !id.startsWith("mitaska.tab.");});
+        recents.removeIf([](const QString &id){return !id.startsWith("mitaska.tab.");});
+        commands.restoreSavedPreferences(settings->accountId(),favorites,recents);
     }
     void visit(const QString &key,const ReadingPoint &next) {
         const auto previous=lastPoints.value(key);
@@ -46,6 +55,37 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
     }
     Result<void> showPreview(const AppearanceProfile &p) override {
         if(!panel) return Result<void>::failure(error(ErrorCode::State,"Closed"));
+        auto palette=QApplication::palette();
+        if (p.scheme=="light" || p.scheme=="dark" || p.scheme=="custom") {
+            const bool dark=p.scheme=="dark";
+            const auto shade=[&](const char *key,const QColor &fallback) {
+                if (p.scheme!="custom") return fallback;
+                const QColor candidate(p.colors.value(QLatin1String(key)).toString());
+                return candidate.isValid()?candidate:fallback;
+            };
+            const auto background=shade("background",dark?QColor("#20252c"):QColor("#f7f8fa"));
+            const auto foreground=shade("text",dark?QColor("#f4f5f7"):QColor("#171b22"));
+            const auto accent=shade("accent",QColor("#2878b5"));
+            palette.setColor(QPalette::Window,background);
+            palette.setColor(QPalette::WindowText,foreground);
+            palette.setColor(QPalette::Base,background);
+            palette.setColor(QPalette::AlternateBase,background);
+            palette.setColor(QPalette::Text,foreground);
+            palette.setColor(QPalette::Button,background);
+            palette.setColor(QPalette::ButtonText,foreground);
+            palette.setColor(QPalette::Highlight,accent);
+            palette.setColor(QPalette::HighlightedText,Qt::white);
+        }
+        panel->setPalette(palette);
+        panel->setAutoFillBackground(true);
+        auto font=QApplication::font();
+        if (font.pointSizeF()>0) font.setPointSizeF(font.pointSizeF()*p.fontScale/100.0);
+        else if (font.pixelSize()>0) font.setPixelSize(qMax(1,font.pixelSize()*p.fontScale/100));
+        panel->setFont(font);
+        if (auto l=panel->layout()) {
+            l->setSpacing(p.spacing);
+            l->setContentsMargins(p.margins,p.margins,p.margins,p.margins);
+        }
         panel->setStyleSheet(QString("QPushButton,QLineEdit,QComboBox {padding:%1px; border:1px solid #8297ad; border-radius:%2px;} QListWidget::item {padding:%1px;}").arg(p.density).arg(p.radius));
         return Result<void>::success();
     }
@@ -121,23 +161,106 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
         auto style=new QWidget;
         auto form=new QFormLayout(style);
         tabs->addTab(style,"Вид панели");
-        auto density=new QSpinBox;density->setRange(0,16);density->setValue(look.current().density);
-        auto radius=new QSpinBox;radius->setRange(0,32);radius->setValue(look.current().radius);
+        auto scheme=new QComboBox;
+        for (auto pair:{qMakePair(QString("Системная"),QString("system")),
+                qMakePair(QString("Светлая"),QString("light")),
+                qMakePair(QString("Тёмная"),QString("dark")),
+                qMakePair(QString("Пользовательская"),QString("custom"))})
+            scheme->addItem(pair.first,pair.second);
+        auto density=new QSpinBox;density->setRange(0,32);
+        auto radius=new QSpinBox;radius->setRange(0,32);
+        auto fontScale=new QSpinBox;fontScale->setRange(75,150);fontScale->setSuffix("%");
+        auto spacing=new QSpinBox;spacing->setRange(0,32);
+        auto margins=new QSpinBox;margins->setRange(0,64);
+        auto draft=std::make_shared<AppearanceProfile>(look.current());
+        auto sync=[=](const AppearanceProfile &p){
+            *draft=p;
+            scheme->setCurrentIndex(qMax(0,scheme->findData(p.scheme)));
+            density->setValue(p.density);radius->setValue(p.radius);
+            fontScale->setValue(p.fontScale);spacing->setValue(p.spacing);margins->setValue(p.margins);
+        };
+        sync(look.current());
+        form->addRow("Тема",scheme);
         form->addRow("Отступы",density);form->addRow("Скругление кнопок",radius);
+        form->addRow("Масштаб шрифта",fontScale);form->addRow("Интервал",spacing);form->addRow("Поля панели",margins);
+        for (const auto &entry:{qMakePair(QString("Фон"),QString("background")),
+                qMakePair(QString("Текст"),QString("text")),
+                qMakePair(QString("Акцент"),QString("accent"))}) {
+            auto choice=new QPushButton(entry.first);
+            form->addRow("Цвет",choice);
+            QObject::connect(choice,&QPushButton::clicked,d,[=]{
+                const QColor prior(draft->colors.value(entry.second).toString());
+                const auto chosen=QColorDialog::getColor(prior.isValid()?prior:QColor("#2878b5"),d,entry.first);
+                if (!chosen.isValid()) return;
+                draft->colors.insert(entry.second,chosen.name());
+                scheme->setCurrentIndex(scheme->findData("custom"));
+            });
+        }
+        auto profile=[=] {
+            auto p=*draft;
+            p.scheme=scheme->currentData().toString();p.density=density->value();p.radius=radius->value();
+            p.fontScale=fontScale->value();p.spacing=spacing->value();p.margins=margins->value();
+            return p;
+        };
+        auto status=new QLabel;status->setWordWrap(true);form->addRow(status);
+        auto preview=new QPushButton("Предпросмотр");form->addRow(preview);
         auto apply=new QPushButton("Применить к панели");form->addRow(apply);
-        QObject::connect(apply,&QPushButton::clicked,d,[=,this]{
-            auto p=look.current();p.density=density->value();p.radius=radius->value();
-            if(look.preview(p,this).ok() && look.commit(this).ok()) apply->setText("Сохранено");
-            else apply->setText("Ошибка сохранения");
+        auto cancel=new QPushButton("Отменить предпросмотр");form->addRow(cancel);
+        QObject::connect(preview,&QPushButton::clicked,d,[=,this]{
+            status->setText(look.preview(profile(),this).ok()?"Предпросмотр":"Ошибка предпросмотра");
         });
+        QObject::connect(apply,&QPushButton::clicked,d,[=,this]{
+            if(look.preview(profile(),this).ok() && look.commit(this).ok()) {
+                sync(look.current());status->setText("Сохранено");
+            } else status->setText("Ошибка сохранения");
+        });
+        QObject::connect(cancel,&QPushButton::clicked,d,[=,this]{
+            look.cancel(this);sync(look.current());status->setText("Восстановлено сохранённое оформление");
+        });
+        auto importTheme=new QPushButton("Импорт темы…");form->addRow(importTheme);
+        QObject::connect(importTheme,&QPushButton::clicked,d,[=,this]{
+            const auto path=QFileDialog::getOpenFileName(d,"Импорт темы",{}, "Mitaska theme (*.json)");
+            if(path.isEmpty())return;
+            QFile file(path);
+            if(!file.open(QIODevice::ReadOnly) || file.size()>256*1024) {
+                status->setText("Файл недоступен или слишком большой");return;
+            }
+            const auto imported=look.importTheme(file.readAll());
+            if(!imported.ok() || !look.preview(imported.value(),this).ok()){
+                status->setText("Неверный формат темы");return;
+            }
+            sync(imported.value());status->setText("Тема открыта в предпросмотре. Примените, чтобы сохранить.");
+        });
+        auto exportTheme=new QPushButton("Экспорт темы…");form->addRow(exportTheme);
+        QObject::connect(exportTheme,&QPushButton::clicked,d,[=,this]{
+            const auto path=QFileDialog::getSaveFileName(d,"Экспорт сохранённой темы","mitaska-theme.json","Mitaska theme (*.json)");
+            if(path.isEmpty())return;
+            const auto data=look.exportTheme();
+            QSaveFile file(path);
+            if(!data.ok() || !file.open(QIODevice::WriteOnly) ||
+                file.write(data.value())!=data.value().size() || !file.commit()) {
+                status->setText("Не удалось экспортировать тему");return;
+            }
+            status->setText("Тема экспортирована");
+        });
+        QObject::connect(d,&QObject::destroyed,[this]{look.cancel(nullptr);});
     }
     void attachPalette(QDialog *d,QTabWidget *tabs,QVBoxLayout *layout) {
         commands.clearRegisteredCommands();
         for(int i=0;i<tabs->count();++i) {
+            const auto guarded=QPointer<QTabWidget>(tabs);
             commands.registerCommand({QStringLiteral("mitaska.tab.")+tabs->tabText(i),tabs->tabText(i),"Mitaska",{}, {},
-                [tabs,i]{tabs->setCurrentIndex(i);},{}});
+                [guarded,i]{if(guarded)guarded->setCurrentIndex(i);},[guarded]{return !guarded.isNull();}});
         }
         auto palette=new CommandPaletteWidget(&commands,d);
+        QObject::connect(palette,&CommandPaletteWidget::preferencesChanged,d,[this,palette]{
+            const auto account=settings->accountId();
+            const auto saved=settings->set(SettingScope::Account,"palettePreferences",QJsonObject{
+                {"favorites",QJsonArray::fromStringList(commands.savedFavorites(account))},
+                {"recents",QJsonArray::fromStringList(commands.recents(account))}
+            });
+            if(!saved.ok()) emit palette->commandError(QStringLiteral("Не удалось сохранить избранное"));
+        });
         auto search=new QPushButton("Найти раздел   Ctrl+Shift+P");
         search->setShortcut(QKeySequence("Ctrl+Shift+P"));layout->addWidget(search);
         QObject::connect(search,&QPushButton::clicked,d,[=,this]{palette->openForAccount(settings->accountId());});

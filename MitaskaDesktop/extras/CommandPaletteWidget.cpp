@@ -32,6 +32,7 @@ CommandPaletteWidget::CommandPaletteWidget(
 
     m_results = new QListWidget(this);
     m_results->setUniformItemSizes(true);
+    m_results->installEventFilter(this);
     layout->addWidget(m_results, 1);
 
     connect(m_search, &QLineEdit::textChanged, this, [this] {
@@ -56,19 +57,19 @@ void CommandPaletteWidget::openForAccount(const QString &accountKey) {
 }
 
 bool CommandPaletteWidget::eventFilter(QObject *watched, QEvent *event) {
-    if (watched != m_search || event->type() != QEvent::KeyPress) {
+    if ((watched != m_search && watched != m_results) || event->type() != QEvent::KeyPress) {
         return QDialog::eventFilter(watched, event);
     }
 
     auto *key = static_cast<QKeyEvent *>(event);
 
-    if (key->key() == Qt::Key_Down) {
+    if (watched==m_search && key->key() == Qt::Key_Down) {
         m_results->setCurrentRow(
             qMin(m_results->currentRow() + 1, m_results->count() - 1));
         return true;
     }
 
-    if (key->key() == Qt::Key_Up) {
+    if (watched==m_search && key->key() == Qt::Key_Up) {
         m_results->setCurrentRow(qMax(m_results->currentRow() - 1, 0));
         return true;
     }
@@ -90,6 +91,12 @@ bool CommandPaletteWidget::eventFilter(QObject *watched, QEvent *event) {
             id,
             !m_registry->isFavorite(m_accountKey, id));
         refresh();
+        for (int row=0;row<m_results->count();++row) {
+            if (m_results->item(row)->data(Qt::UserRole).toString()==id) {
+                m_results->setCurrentRow(row);break;
+            }
+        }
+        emit preferencesChanged();
         return true;
     }
 
@@ -145,6 +152,8 @@ void CommandPaletteWidget::executeItem(QListWidgetItem *item) {
     QString error;
     if (!m_registry->execute(m_accountKey, id, &error)) {
         emit commandError(error);
+    } else {
+        emit preferencesChanged();
     }
 }
 

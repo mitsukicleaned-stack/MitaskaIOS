@@ -35,6 +35,7 @@ public:
     explicit QuickReplyService(SettingsManager *settings);
     void reload();
     Result<QString> addCategory(const QString &name);
+    QHash<QString,QString> categories() const;
     Result<QString> add(const QString &name, const QString &shortcut,
                         const QString &categoryId, const QString &text);
     Result<void> update(const QuickReply &reply);

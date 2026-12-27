@@ -18,11 +18,13 @@ struct Provider : ITranslationProvider {
  void cancel(quint64) override {}
 };
 struct Editor : ITranslationEditor {
+ int received=0;
+ int drafts=0;
  bool incomingValid(const IncomingMessageKey&) const override{return true;}
  bool draftValid(const DraftTranslationTarget&) const override{return true;}
- void showIncoming(const IncomingMessageKey&,const QString&) override {}
+ void showIncoming(const IncomingMessageKey&,const QString&) override {++received;}
  void showOriginal(const IncomingMessageKey&) override {}
- void showDraftTranslation(const DraftTranslationTarget&,const QString&) override {}
+ void showDraftTranslation(const DraftTranslationTarget&,const QString&) override {++drafts;}
  Result<void> insertTranslatedDraft(const DraftTranslationTarget&,const QString&) override {return Result<void>::success();}
 };
 int main(int argc,char **argv){
@@ -58,5 +60,16 @@ int main(int argc,char **argv){
   CHECK(t.translateDraft(d,"new","ru",&p,&editor).ok());
  }
  p.cb(3,Result<QString>::success("after close"));
+ {
+  TranslatorService t(&core.settings());
+  IncomingMessageKey key{"B","peer","topic",50,1};
+  CHECK(t.translateIncoming(key,"sample","ru",&p,&editor).ok());
+  p.cb(99,Result<QString>::success("bad callback id"));
+  CHECK(editor.received==0);
+  CHECK(t.translateIncoming(key,"sample","ru",&p,&editor).ok());
+  CHECK(core.settings().loadAccount("A").ok());
+  p.cb(2,Result<QString>::success("foreign session"));
+  CHECK(editor.received==0);
+ }
  core.logout();
 }

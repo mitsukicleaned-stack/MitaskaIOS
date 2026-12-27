@@ -69,9 +69,13 @@ struct Local final : IArchiveVault, IFocusHost {
     bool selectChat(QString c,QString name,bool active) {
         if(c.isEmpty()||!prepare())return false;
         auto set=selection();
+        const auto previous=set.value(c).toBool();
         if(active)set.insert(c,true);else set.remove(c);
         if(!archive.setChatSelected(account,c,name,active,active))return false;
-        return prefs->set(SettingScope::Account,"archiveOptIn",set).ok();
+        if(prefs->set(SettingScope::Account,"archiveOptIn",set).ok())return true;
+        // Restore archive-side selection if settings could not be stored.
+        archive.setChatSelected(account,c,name,previous,previous);
+        return false;
     }
     void attach(QTabWidget *tabs,QString chat,QString title) {
         auto pane=new QWidget;
@@ -119,11 +123,18 @@ struct Local final : IArchiveVault, IFocusHost {
             confirm->setDefaultButton(QMessageBox::No);confirm->setAttribute(Qt::WA_DeleteOnClose);
             QObject::connect(confirm,&QMessageBox::finished,page,[=,this](int result){
                 if(result!=QMessageBox::Yes)return;
-                if(!prepare()||!prefs->set(SettingScope::Account,"archiveOptIn",QJsonObject{}).ok()||
-                   !removed.clearAccount(account)||!archive.clearAccount(account)) {
-                    notice->setText("Не все данные удалось удалить");return;
+                if(!prepare()||!prefs->set(SettingScope::Account,"archiveOptIn",QJsonObject{}).ok()) {
+                    notice->setText("Не удалось отключить сохранение; копии не удалены");return;
                 }
-                ready=false;page->window()->close();
+                // Attempt both independent cleanup operations and report partial failure.
+                const auto removedOk=removed.clearAccount(account);
+                const auto archivedOk=archive.clearAccount(account);
+                ready=false;
+                if(!removedOk || !archivedOk) {
+                    keep->setChecked(false);
+                    notice->setText("Сохранение отключено, но не все копии удалось удалить");return;
+                }
+                page->window()->close();
             });
             confirm->open();
         });

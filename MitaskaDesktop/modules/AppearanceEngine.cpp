@@ -46,9 +46,9 @@ Result<void> AppearanceService::preview(const AppearanceProfile &profile, IAppea
     if (!host) return Result<void>::failure(error(ErrorCode::InvalidArgument, "No host"));
     auto valid = validate(profile);
     if (!valid.ok()) return valid;
-    if (!saved_) saved_ = current_;
     auto shown = host->showPreview(profile);
     if (!shown.ok()) return shown;
+    if (!saved_) saved_ = current_;
     pending_ = profile;
     return Result<void>::success();
 }
@@ -86,7 +86,7 @@ Result<AppearanceProfile> AppearanceService::importTheme(const QByteArray &data)
         return Result<AppearanceProfile>::failure(error(ErrorCode::Capacity, "Theme is too large"));
     const auto root = QJsonDocument::fromJson(data).object();
     if (root.value("format").toString() != "mitaska.appearance.theme" ||
-        root.value("version").toInt() != 1)
+        root.value("version").toInt() != 1 || !root.value("profile").isObject())
         return Result<AppearanceProfile>::failure(error(ErrorCode::Validation, "Unknown theme"));
     auto profile = fromJson(root.value("profile").toObject());
     auto valid = validate(profile);

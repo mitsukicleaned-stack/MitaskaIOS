@@ -12,6 +12,7 @@ private slots:
     void duplicateAndInvalidCommands();
     void favoritesAndRecentsAreAccountSpecific();
     void unavailableCommandDoesNotExecute();
+    void contextPreferencesRestoreBeforeRegister();
 };
 
 void TestCommandPalette::fuzzySearchFindsCommand() {
@@ -82,6 +83,20 @@ void TestCommandPalette::favoritesAndRecentsAreAccountSpecific() {
 
     registry.replaceRecents("a", {"one", "one", "missing"});
     QCOMPARE(registry.recents("a"), QStringList{"one"});
+}
+
+void TestCommandPalette::contextPreferencesRestoreBeforeRegister() {
+    CommandRegistry registry;
+    registry.restoreSavedPreferences("a",{"future","future"},{"future","future"});
+    QVERIFY(registry.favorites("a").isEmpty());
+    QCOMPARE(registry.savedFavorites("a"),QStringList{"future"});
+    QVERIFY(registry.registerCommand({.id="future",.title="Future",.action=[] {}}));
+    QVERIFY(registry.isFavorite("a","future"));
+    QVERIFY(!registry.isFavorite("b","future"));
+    registry.clearRegisteredCommands();
+    QVERIFY(registry.savedFavorites("a").size()==1);
+    QVERIFY(registry.registerCommand({.id="future",.title="Future",.action=[] {}}));
+    QVERIFY(registry.search("a","").first().favorite);
 }
 
 void TestCommandPalette::unavailableCommandDoesNotExecute() {
