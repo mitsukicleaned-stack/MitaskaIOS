@@ -117,6 +117,9 @@ int main(int argc,char **argv) {
     VERIFY(click("Предпросмотр"));
     qInfo()<<"Preview window color"<<dialog->palette().color(QPalette::Window).name();
     VERIFY(dialog->palette().color(QPalette::Window).name()==QStringLiteral("#20252c"));
+    VERIFY(dialog->styleSheet().contains("QLabel,QCheckBox,QGroupBox {color:#f4f5f7;}"));
+    VERIFY(dialog->styleSheet().contains("color:#f4f5f7;background-color:#20252c"));
+    VERIFY(dialog->styleSheet().contains("QTabBar::tab {background-color:#20252c;color:#f4f5f7;"));
     VERIFY(click("Отменить предпросмотр"));
     VERIFY(runtime->navigation.look.current().scheme==initialLook.scheme);
     scheme->setCurrentIndex(scheme->findData("dark"));

@@ -76,7 +76,22 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
             palette.setColor(QPalette::Highlight,accent);
             palette.setColor(QPalette::HighlightedText,Qt::white);
         }
-        panel->setStyleSheet(QString("QPushButton,QLineEdit,QComboBox {padding:%1px; border:1px solid #8297ad; border-radius:%2px;} QListWidget::item {padding:%1px;}").arg(p.density).arg(p.radius));
+        auto css=QString("QPushButton,QLineEdit,QComboBox {padding:%1px; border:1px solid #8297ad; border-radius:%2px;} QListWidget::item {padding:%1px;}").arg(p.density).arg(p.radius);
+        if(p.scheme!="system") {
+            // Telegram's global stylesheet can override inherited palette roles
+            // on real widgets. Scope explicit colors to this dialog only.
+            const auto bg=palette.color(QPalette::Window).name();
+            const auto fg=palette.color(QPalette::WindowText).name();
+            const auto hl=palette.color(QPalette::Highlight).name();
+            css+=QString(
+                "QDialog {background-color:%1;color:%2;}"
+                "QLabel,QCheckBox,QGroupBox {color:%2;}"
+                "QPushButton,QLineEdit,QComboBox,QSpinBox,QTextEdit,QPlainTextEdit,QListWidget,QAbstractItemView {color:%2;background-color:%1;selection-background-color:%3;selection-color:white;}"
+                "QTabBar::tab {background-color:%1;color:%2;border:1px solid #8297ad;}"
+                "QTabBar::tab:selected {border-bottom:2px solid %3;}"
+            ).arg(bg,fg,hl);
+        }
+        panel->setStyleSheet(css);
         panel->ensurePolished();
         panel->setPalette(palette);
         panel->setAutoFillBackground(true);

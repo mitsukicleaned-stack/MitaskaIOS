@@ -123,6 +123,28 @@ bool HistoryWidget::eventFilter(QObject *obj, QEvent *e) {
         }
     }'''))
 # Modern ChatWidget (including Saved Messages) is not HistoryWidget.
+# A saved-at-bottom ListMemento intentionally lacks a scroll anchor. Use
+# the list's actual visible items so bookmarks never target a hidden/service
+# message or a different chat.
+patch('history/view/history_view_list_widget.h',
+('\tvoid saveState(not_null<ListMemento*> memento);', '''\tvoid saveState(not_null<ListMemento*> memento);
+    [[nodiscard]] FullMsgId mitaskaFirstVisibleBookmark(PeerId peer);'''))
+patch('history/view/history_view_list_widget.cpp',
+('void ListWidget::saveState(not_null<ListMemento*> memento) {', '''FullMsgId ListWidget::mitaskaFirstVisibleBookmark(PeerId peer) {
+    FullMsgId found;
+    enumerateItems<EnumItemsDirection::TopToBottom>([&](not_null<Element*> view, int, int) {
+        const auto item = view->data();
+        const auto id = item->fullId();
+        if (!view->isHidden() && id.peer == peer && IsServerMsgId(id.msg)
+            && item->isRegular() && item->allowsForward() && !item->ttlDestroyAt()) {
+            found = id;
+            return false;
+        }
+        return true;
+    });
+    return found;
+}
+void ListWidget::saveState(not_null<ListMemento*> memento) {'''))
 patch('history/view/controls/history_view_compose_controls.h',
 ('	[[nodiscard]] Ui::InputField *fieldForMention() const;', '''	[[nodiscard]] Ui::InputField *fieldForMention() const;
     [[nodiscard]] Ui::InputField *mitaskaWritableField() const;
@@ -178,12 +200,8 @@ patch('history/view/history_view_chat_section.cpp',
     const auto peerId = _peer->id;
     const auto field = _composeControls->mitaskaWritableField();
     const auto guard = MitaskaDesktop::DraftGuard(field ? field->textCursor() : QTextCursor());
-    ListMemento state;
-    if (_inner) _inner->saveState(&state);
-    const auto topId = state.scrollTopState().item.fullId;
-    const auto top = topId.peer == peerId ? session().data().message(topId) : nullptr;
-    const auto message = (top && top->isRegular() && top->allowsForward() && !top->ttlDestroyAt())
-        ? top->id.bare : 0;
+    const auto topId = _inner ? _inner->mitaskaFirstVisibleBookmark(peerId) : FullMsgId();
+    const auto message = topId.peer == peerId ? topId.msg.bare : 0;
     MitaskaDesktop::closePanel(session().uniqueId());
     MitaskaDesktop::navigate(session().uniqueId(),quintptr(controller().get()),peerId.value,_peer->name(),
         _peer->isUser()?(_peer->isBot()?3:0):(_peer->isBroadcast()?2:1),message,
