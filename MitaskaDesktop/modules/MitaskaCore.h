@@ -157,7 +157,7 @@ private:
                           std::vector<IMitaskaModule *> &activated);
     Result<void> activateEnabled();
     void stopEntry(Entry &entry);
-    void setEnabled(const QString &id, bool enabled);
+    Result<void> setEnabled(const QString &id, bool enabled);
     QStringList enabledIds() const;
 
     QHash<QString, Entry> entries_;

@@ -13,6 +13,7 @@ private slots:
     void scheduleShowsBothTimes();
     void invalidAndAmbiguousLocalTimes();
     void settingsRoundTrip();
+    void scheduleFractionalOffsetAndMilliseconds();
 };
 
 void TestTime::localTimeAndDst() {
@@ -95,6 +96,25 @@ void TestTime::invalidAndAmbiguousLocalTimes() {
     QVERIFY(ambiguous.available);
     QVERIFY(ambiguous.ambiguousLocalTime);
     QVERIFY(!ambiguous.warning.isEmpty());
+}
+
+void TestTime::scheduleFractionalOffsetAndMilliseconds() {
+    TimeService service;
+    QVERIFY(service.setContactSettings("a", "chat", {QStringLiteral("UTC")}));
+    const auto p = service.previewSchedule("a", "chat", "Asia/Kolkata",
+        QDate(2025, 1, 20), QTime(12, 0, 15, 123));
+    QVERIFY(p.available);
+    QVERIFY(!p.ambiguousLocalTime);
+    QCOMPARE(p.senderDateTime.time(), QTime(12, 0, 15, 123));
+    QCOMPARE(p.contactDateTime.time(), QTime(6, 30, 15, 123));
+    const auto overlap = service.previewSchedule("a", "chat", "America/New_York",
+        QDate(2025, 11, 2), QTime(1, 30, 15, 123));
+    QVERIFY(overlap.available);
+    QVERIFY(overlap.ambiguousLocalTime);
+    QCOMPARE(overlap.contactDateTime.time(), QTime(5, 30, 15, 123));
+    const auto gap = service.previewSchedule("a", "chat", "America/New_York",
+        QDate(2025, 3, 9), QTime(2, 30, 15, 123));
+    QVERIFY(!gap.available && gap.nonexistentLocalTime);
 }
 
 void TestTime::settingsRoundTrip() {

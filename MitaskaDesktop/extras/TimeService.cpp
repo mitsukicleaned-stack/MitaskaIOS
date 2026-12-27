@@ -21,18 +21,22 @@ namespace {
     QList<qint64> result;
 
     const QDateTime approximateUtc(date, time, Qt::UTC);
-    const qint64 approximate = approximateUtc.toSecsSinceEpoch();
+    const auto approximate = approximateUtc.toMSecsSinceEpoch();
+    const auto from = approximateUtc.addDays(-2);
+    const auto to = approximateUtc.addDays(2);
 
-    // Диапазон перекрывает современные смещения часовых поясов.
-    for (int minutes = -36 * 60; minutes <= 36 * 60; minutes += 5) {
-        const qint64 candidate = approximate + qint64(minutes) * 60;
-        const QDateTime local = QDateTime::fromSecsSinceEpoch(
-            candidate,
-            Qt::UTC).toTimeZone(zone);
+    // Enumerate the actual offsets around the target date rather than assuming
+    // offsets are multiples of five minutes. Preserve sub-second precision.
+    QList<int> offsets{zone.offsetFromUtc(from), zone.offsetFromUtc(to)};
+    for (const auto &transition : zone.transitions(from, to))
+        offsets.append(transition.offsetFromUtc);
 
-        if (local.date() == date && local.time() == time) {
+    for (const auto offset : offsets) {
+        const auto candidate = approximate - qint64(offset) * 1000;
+        const auto local = QDateTime::fromMSecsSinceEpoch(candidate, Qt::UTC)
+            .toTimeZone(zone);
+        if (local.date() == date && local.time() == time)
             result.push_back(candidate);
-        }
     }
 
     std::sort(result.begin(), result.end());
@@ -218,7 +222,7 @@ ScheduleTimePreview TimeService::previewSchedule(
     }
 
     result.ambiguousLocalTime = candidates.size() > 1;
-    result.senderDateTime = QDateTime::fromSecsSinceEpoch(
+    result.senderDateTime = QDateTime::fromMSecsSinceEpoch(
         candidates.constFirst(),
         senderZone);
     result.contactDateTime = result.senderDateTime.toTimeZone(contactZone);

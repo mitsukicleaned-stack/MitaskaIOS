@@ -51,6 +51,22 @@ struct DownloadHost final : IDownloadHost {
     Result<void> setSpeedLimit(int) override {return Result<void>::failure(error(ErrorCode::Unavailable,"Unsupported"));}
 };
 
+struct ProbeModule final : IMitaskaModule {
+    ModuleDescriptor info;
+    bool failStart=false, running=false;
+    int changes=0;
+    explicit ProbeModule(QString id, QStringList dependencies={})
+        : info{id,id,1,dependencies} {}
+    ModuleDescriptor descriptor() const override { return info; }
+    Result<void> initialize(const ModuleContext &) override { return Result<void>::success(); }
+    Result<void> start() override {
+        if (failStart) return Result<void>::failure(error(ErrorCode::State,"Injected failure"));
+        running=true; return Result<void>::success();
+    }
+    void stop() override { running=false; }
+    void sessionChanged() override { ++changes; }
+};
+
 #define VERIFY(x) do { if (!(x)) {qWarning()<<"Regression failure at"<<__LINE__<<#x;return 1;} }while(false)
 int main(int argc,char **argv) {
     QCoreApplication app(argc,argv);
@@ -191,6 +207,46 @@ int main(int argc,char **argv) {
     mem.failWrite=false;
     mem.data["mitaska.settings.device.v1"]=knownGood;
     VERIFY(settings.loadDevice().ok());
-    qInfo()<<"Storage rollback, account isolation, quick replies, bookmarks, appearance, folders, and download queue verified.";
+    Memory lifecycleStorage;
+    IMitaskaHost lifecycleHost;
+    MitaskaCore lifecycle(&lifecycleStorage,&lifecycleHost);
+    auto parent=std::make_unique<ProbeModule>("parent");
+    auto dependent=std::make_unique<ProbeModule>("dependent",QStringList{"parent"});
+    auto other=std::make_unique<ProbeModule>("other");
+    auto *parentProbe=parent.get(), *dependentProbe=dependent.get(), *otherProbe=other.get();
+    VERIFY(lifecycle.addModule(std::move(parent)).ok());
+    VERIFY(lifecycle.addModule(std::move(dependent)).ok());
+    VERIFY(lifecycle.addModule(std::move(other)).ok());
+    VERIFY(lifecycle.initialize().ok() && lifecycle.unlockAccount("A").ok());
+    lifecycleStorage.failWrite=true;
+    VERIFY(!lifecycle.modules().enable("dependent").ok());
+    VERIFY(!parentProbe->running && !dependentProbe->running);
+    lifecycleStorage.failWrite=false;
+    VERIFY(lifecycle.modules().enable("dependent").ok());
+    VERIFY(parentProbe->running && dependentProbe->running);
+    lifecycleStorage.failWrite=true;
+    VERIFY(!lifecycle.modules().disable("parent").ok());
+    VERIFY(parentProbe->running && dependentProbe->running);
+    lifecycleStorage.failWrite=false;
+    VERIFY(lifecycle.modules().disable("parent").ok());
+    lifecycle.lock();
+    VERIFY(lifecycle.unlockAccount("A").ok());
+    VERIFY(!parentProbe->running && !dependentProbe->running);
+    VERIFY(lifecycle.modules().enable("dependent").ok());
+    VERIFY(lifecycle.modules().enable("other").ok());
+    lifecycle.lock();
+    otherProbe->failStart=true;
+    VERIFY(!lifecycle.unlockAccount("B").ok());
+    VERIFY(lifecycle.settings().accountId().isEmpty());
+    VERIFY(!parentProbe->running && !dependentProbe->running && !otherProbe->running);
+    otherProbe->failStart=false;
+    VERIFY(lifecycle.unlockAccount("A").ok());
+    const auto changes=parentProbe->changes;
+    lifecycleStorage.failRead=true;
+    VERIFY(!lifecycle.unlockAccount("B").ok());
+    VERIFY(parentProbe->changes>changes && lifecycle.settings().accountId().isEmpty());
+    VERIFY(lifecycle.modules().runningIds().isEmpty());
+    lifecycle.logout();
+    qInfo()<<"Storage rollback, account isolation, module lifecycle, quick replies, bookmarks, appearance, folders, and download queue verified.";
     return 0;
 }

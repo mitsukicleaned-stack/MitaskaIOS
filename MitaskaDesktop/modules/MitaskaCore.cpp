@@ -246,19 +246,19 @@ QStringList ModuleManager::enabledIds() const {
     return result;
 }
 
-void ModuleManager::setEnabled(const QString &id, bool enabled) {
+Result<void> ModuleManager::setEnabled(const QString &id, bool enabled) {
     auto ids = enabledIds();
     ids.removeAll(id);
     if (enabled) ids.append(id);
-    settings_->set(SettingScope::Device, kEnabledModules, stringArray(ids));
+    return settings_->set(SettingScope::Device, kEnabledModules, stringArray(ids));
 }
 
 Result<void> ModuleManager::activateEnabled() {
     if (settings_->accountId().isEmpty()) return Result<void>::success();
+    std::vector<IMitaskaModule *> activated;
     for (const auto &id : enabledIds()) {
         if (!entries_.contains(id)) continue;
         QStringList visiting;
-        std::vector<IMitaskaModule *> activated;
         auto result = activate(id, visiting, activated);
         if (!result.ok()) {
             for (auto it = activated.rbegin(); it != activated.rend(); ++it) stopEntry(entries_[(*it)->descriptor().id]);
@@ -279,11 +279,18 @@ Result<void> ModuleManager::enable(const QString &id) {
         for (auto it = activated.rbegin(); it != activated.rend(); ++it) stopEntry(entries_[(*it)->descriptor().id]);
         return result;
     }
-    setEnabled(id, true);
+    const auto saved = setEnabled(id, true);
+    if (!saved.ok()) {
+        for (auto it = activated.rbegin(); it != activated.rend(); ++it)
+            stopEntry(entries_[(*it)->descriptor().id]);
+        return saved;
+    }
     return Result<void>::success();
 }
 
 Result<void> ModuleManager::disable(const QString &id) {
+    if (!initialized_)
+        return Result<void>::failure(error(ErrorCode::State, "Not initialized"));
     if (!entries_.contains(id))
         return Result<void>::failure(error(ErrorCode::NotFound, id));
 
@@ -292,7 +299,7 @@ Result<void> ModuleManager::disable(const QString &id) {
     while (changed) {
         changed = false;
         for (const auto &entry : entries_) {
-            if (entry.state != ModuleState::Running || stopping.contains(entry.descriptor.id))
+            if (stopping.contains(entry.descriptor.id))
                 continue;
             for (const auto &dependency : entry.descriptor.dependencies) {
                 if (stopping.contains(dependency)) {
@@ -303,10 +310,13 @@ Result<void> ModuleManager::disable(const QString &id) {
             }
         }
     }
+    auto ids = enabledIds();
+    for (const auto &stopped : stopping) ids.removeAll(stopped);
+    const auto saved = settings_->set(SettingScope::Device, kEnabledModules, stringArray(ids));
+    if (!saved.ok()) return saved;
     const auto order = activationOrder_;
     for (auto it = order.crbegin(); it != order.crend(); ++it)
         if (stopping.contains(*it)) stopEntry(entries_[*it]);
-    setEnabled(id, false);
     return Result<void>::success();
 }
 
@@ -314,17 +324,29 @@ Result<void> ModuleManager::changeSession(const QString &accountId, bool locked)
     if (!initialized_) return Result<void>::failure(error(ErrorCode::State, "Not initialized"));
     stopAll();
     settings_->unloadAccount();
+    const auto notifySession = [&](bool isLocked) {
+        for (auto &entry : entries_) {
+            entry.context.accountId = isLocked ? QString() : accountId;
+            entry.context.locked = isLocked;
+            entry.module->sessionChanged();
+            entry.state = ModuleState::Initialized;
+        }
+    };
     if (!locked) {
-        auto loaded = settings_->loadAccount(accountId);
-        if (!loaded.ok()) return loaded;
+        const auto loaded = settings_->loadAccount(accountId);
+        if (!loaded.ok()) {
+            notifySession(true);
+            return loaded;
+        }
     }
-    for (auto &entry : entries_) {
-        entry.context.accountId = locked ? QString() : accountId;
-        entry.context.locked = locked;
-        entry.module->sessionChanged();
-        entry.state = ModuleState::Initialized;
+    notifySession(locked);
+    const auto activated = activateEnabled();
+    if (!activated.ok()) {
+        stopAll();
+        settings_->unloadAccount();
+        notifySession(true);
     }
-    return activateEnabled();
+    return activated;
 }
 
 bool ModuleManager::isRunning(const QString &id) const {
