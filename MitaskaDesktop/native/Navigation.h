@@ -106,36 +106,69 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
                 auto b=new QPushButton(dir==Rewind::Direction::Back?"Назад":"Вперёд");
                 row->addWidget(b);
                 QObject::connect(b,&QPushButton::clicked,d,[=,this]{
+                    const auto priorTrail=rewind;
                     auto dest=rewind.move(window,point,dir,[this](const ReadingPoint &p){
                         return jump(p.chat.toULongLong(),p.message,false);
                     });
                     if(!dest) {status->setText("Нет доступных переходов");return;}
-                    if(jump(dest->chat.toULongLong(),dest->message,true)) { rememberJump(); d->close(); }
+                    const auto priorSkip=skipLeave;
+                    const auto guarded=QPointer<QDialog>(d);
+                    rememberJump();
+                    if(jump(dest->chat.toULongLong(),dest->message,true)) {
+                        if(guarded) guarded->close();
+                    } else {
+                        rewind=priorTrail;skipLeave=priorSkip;
+                        if(guarded) status->setText("Не удалось перейти; история сохранена");
+                    }
                 });
             }
-            auto tag=new QLineEdit;tag->setPlaceholderText("Тег закладки");v->addWidget(tag);
+            auto tag=new QLineEdit;tag->setPlaceholderText("Теги закладки через запятую");v->addWidget(tag);
+            tag->setObjectName("bookmark-tags");tag->setMaxLength(500);
             auto add=new QPushButton("Добавить закладку");v->addWidget(add);
-            auto list=new QListWidget;v->addWidget(list);
-            auto fill=[this,list]{
+            auto search=new QLineEdit;search->setObjectName("bookmark-search");
+            search->setPlaceholderText("Поиск по тегам");v->addWidget(search);
+            auto list=new QListWidget;list->setObjectName("bookmark-list");v->addWidget(list);
+            auto fill=[this,list,search]{
                 list->clear();
-                for(auto &m:marks.list()){
+                for(auto &m:marks.list(search->text().trimmed())){
                     auto item=new QListWidgetItem(m.tags.join(" · ")+"  #"+QString::number(m.reference.messageId),list);
                     item->setData(Qt::UserRole,m.id);
                 }
             };
             fill();
+            QObject::connect(search,&QLineEdit::textChanged,d,fill);
             QObject::connect(add,&QPushButton::clicked,d,[=,this]{
-                auto ok=marks.add({point.account,point.chat,{},point.message},"default",{tag->text().left(40)},this);
-                status->setText(ok.ok()?"Закладка сохранена":"Сообщение недоступно или уже сохранено");
+                QStringList tags;
+                for(const auto &raw:tag->text().split(QLatin1Char(','),Qt::SkipEmptyParts)) {
+                    const auto value=raw.trimmed();
+                    if(!value.isEmpty() && !tags.contains(value,Qt::CaseInsensitive)) tags.append(value);
+                }
+                auto ok=marks.add({point.account,point.chat,{},point.message},"default",tags,this);
+                if(ok.ok()) {
+                    tag->clear();search->clear();status->setText("Закладка сохранена");
+                } else status->setText(ok.error().message);
                 fill();
             });
-            QObject::connect(list,&QListWidget::itemActivated,d,[=,this](QListWidgetItem *i){
-                if(marks.open(i->data(Qt::UserRole).toString(),this).ok()) d->close();
-                else status->setText("Сообщение недоступно в локальной истории");
-            });
+            auto openMark=[=,this](QListWidgetItem *i){
+                if(!i) return;
+                const auto guarded=QPointer<QDialog>(d);
+                if(marks.open(i->data(Qt::UserRole).toString(),this).ok()) {
+                    if(guarded) guarded->close();
+                } else if(guarded) {
+                    status->setText("Сообщение недоступно в локальной истории");
+                    fill();
+                }
+            };
+            QObject::connect(list,&QListWidget::itemActivated,d,openMark);
+            auto openButton=new QPushButton("Открыть закладку");v->addWidget(openButton);
+            QObject::connect(openButton,&QPushButton::clicked,d,[=]{openMark(list->currentItem());});
             auto remove=new QPushButton("Удалить закладку");v->addWidget(remove);
             QObject::connect(remove,&QPushButton::clicked,d,[=,this]{
-                if(auto i=list->currentItem()){marks.remove(i->data(Qt::UserRole).toString());fill();}
+                if(auto i=list->currentItem()){
+                    const auto removed=marks.remove(i->data(Qt::UserRole).toString());
+                    status->setText(removed.ok()?"Закладка удалена":"Не удалось удалить закладку");
+                    fill();
+                }
             });
             auto folder=new QComboBox;v->addWidget(folder);
             folder->addItem("Личные","builtin.private");
@@ -167,7 +200,8 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
                 qMakePair(QString("Тёмная"),QString("dark")),
                 qMakePair(QString("Пользовательская"),QString("custom"))})
             scheme->addItem(pair.first,pair.second);
-        auto density=new QSpinBox;density->setRange(0,32);
+        scheme->setObjectName("panel-scheme");
+        auto density=new QSpinBox;density->setObjectName("panel-density");density->setRange(0,32);
         auto radius=new QSpinBox;radius->setRange(0,32);
         auto fontScale=new QSpinBox;fontScale->setRange(75,150);fontScale->setSuffix("%");
         auto spacing=new QSpinBox;spacing->setRange(0,32);
