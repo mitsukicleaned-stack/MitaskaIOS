@@ -53,7 +53,8 @@ Result<QJsonObject> SettingsManager::load(const QString &key, const Schema &sche
     if (parseError.error != QJsonParseError::NoError ||
         !document.isObject() || !root.value("values").isObject() ||
         !root.value("version").isDouble()) {
-        storage_->write(key + ".quarantine", raw.value());
+        const auto quarantined = storage_->write(key + ".quarantine", raw.value());
+        if (!quarantined.ok()) return Result<QJsonObject>::failure(quarantined.error());
         const auto saved = storage_->write(key, serialize(schema.defaults, schema.version));
         if (!saved.ok()) return Result<QJsonObject>::failure(saved.error());
         return Result<QJsonObject>::success(schema.defaults);
@@ -62,9 +63,8 @@ Result<QJsonObject> SettingsManager::load(const QString &key, const Schema &sche
     auto values = root.value("values").toObject();
     auto version = root.value("version").toInt();
     if (version < 1 || version > schema.version) {
-        storage_->write(key + ".quarantine", raw.value());
-        storage_->write(key, serialize(schema.defaults, schema.version));
-        return Result<QJsonObject>::success(schema.defaults);
+        // A newer client may contain settings this version cannot safely read.
+        return Result<QJsonObject>::failure(error(ErrorCode::Validation, "Unsupported settings version"));
     }
 
     while (version < schema.version) {
@@ -81,8 +81,10 @@ Result<QJsonObject> SettingsManager::load(const QString &key, const Schema &sche
     if (schema.validate) {
         const auto valid = schema.validate(values);
         if (!valid.ok()) {
-            storage_->write(key + ".quarantine", raw.value());
-            storage_->write(key, serialize(schema.defaults, schema.version));
+            const auto quarantined = storage_->write(key + ".quarantine", raw.value());
+            if (!quarantined.ok()) return Result<QJsonObject>::failure(quarantined.error());
+            const auto saved = storage_->write(key, serialize(schema.defaults, schema.version));
+            if (!saved.ok()) return Result<QJsonObject>::failure(saved.error());
             return Result<QJsonObject>::success(schema.defaults);
         }
     }
@@ -111,6 +113,7 @@ QString SettingsManager::accountKey() const {
 Result<void> SettingsManager::loadAccount(const QString &accountId) {
     if (accountId.isEmpty())
         return Result<void>::failure(error(ErrorCode::InvalidArgument, "Empty account"));
+    account_ = {};
     accountId_ = accountId;
     auto loaded = load(accountKey(), schemas_.value(
         "mitaska.settings.account.v1"));
@@ -145,6 +148,8 @@ Result<void> SettingsManager::set(
         SettingScope scope, const QString &key, const QJsonValue &newValue) {
     if (key.isEmpty())
         return Result<void>::failure(error(ErrorCode::InvalidArgument, "Empty setting"));
+    if (scope == SettingScope::Account && accountId_.isEmpty())
+        return Result<void>::failure(error(ErrorCode::State, "No unlocked account"));
     auto &target = scope == SettingScope::Device ? device_ : account_;
     const auto previous = target.value(key);
     target.insert(key, newValue);
@@ -154,14 +159,15 @@ Result<void> SettingsManager::set(
 }
 
 Result<void> SettingsManager::reset(SettingScope scope) {
-    if (scope == SettingScope::Device) {
-        device_ = schemas_.value(kDeviceKey).defaults;
-    } else {
-        if (accountId_.isEmpty())
-            return Result<void>::failure(error(ErrorCode::State, "No unlocked account"));
-        account_ = schemas_.value("mitaska.settings.account.v1").defaults;
-    }
-    return save(scope);
+    if (scope == SettingScope::Account && accountId_.isEmpty())
+        return Result<void>::failure(error(ErrorCode::State, "No unlocked account"));
+    auto &target = scope == SettingScope::Device ? device_ : account_;
+    const auto previous = target;
+    target = schemas_.value(scope == SettingScope::Device
+        ? kDeviceKey : "mitaska.settings.account.v1").defaults;
+    const auto saved = save(scope);
+    if (!saved.ok()) target = previous;
+    return saved;
 }
 
 Result<void> ModuleManager::add(std::unique_ptr<IMitaskaModule> module,

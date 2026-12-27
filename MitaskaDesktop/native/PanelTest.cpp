@@ -2,6 +2,7 @@
 #include "../modules/MitaskaCore.h"
 #include "Storage.h"
 #include "PanelShortcut.h"
+#include "DraftGuard.h"
 namespace MitaskaDesktop {
 struct Memory final : ISettingsStorage {
     inline static QHash<QString,QByteArray> data;
@@ -28,11 +29,42 @@ int main(int argc,char **argv) {
     VERIFY(!matchesPanelShortcut(Qt::Key_N,panelMods));
     const QKeyEvent shortcut(QEvent::KeyPress,Qt::Key_M,panelMods);
     VERIFY(isPanelShortcut(&shortcut));
+    QPlainTextEdit composer;
+    composer.setPlainText("abc XYZ");
+    auto cursor=composer.textCursor();cursor.setPosition(3);composer.setTextCursor(cursor);
+    const DraftGuard draft(composer.textCursor());
+    VERIFY(draft.matches(composer.textCursor()));
+    QPlainTextEdit another;
+    another.setPlainText("abc XYZ");
+    auto different=another.textCursor();different.setPosition(3);another.setTextCursor(different);
+    VERIFY(!draft.matches(another.textCursor()));
+    cursor.setPosition(2);composer.setTextCursor(cursor);
+    VERIFY(!draft.matches(composer.textCursor()));
+    cursor.setPosition(3);composer.setTextCursor(cursor);
+    VERIFY(draft.matches(composer.textCursor()));
+    auto temporary=std::make_unique<QTextDocument>();
+    const DraftGuard destroyed{QTextCursor(temporary.get())};
+    temporary.reset();
+    VERIFY(!destroyed.matches(composer.textCursor()));
     switchAccount(123);
     VERIFY(runtime);
     QString inserted;
     navigate(123,1,42,"contact",0,5,[](quint64,qint64,bool){return true;});
-    MitaskaDesktop::open(123,42,[&](QString s){inserted=s;});
+    updateFolders(123,{{42,"contact",0,false,false,true,true,true,false,10},
+        {43,"group",1,true,true,false,false,false,true,5},
+        {44,"bot",3,false,false,false,true,false,false,9}});
+    VERIFY(runtime->navigation.folders.count("builtin.private")==1);
+    VERIFY(runtime->navigation.folders.count("builtin.unread")==2);
+    VERIFY(runtime->navigation.folders.count("builtin.mentions")==1);
+    VERIFY(runtime->navigation.folders.count("builtin.drafts")==1);
+    updateFolders(124,{{999,"foreign",0,false,false,false,true,false,false,1}});
+    VERIFY(runtime->navigation.folders.count("builtin.private")==1);
+    MitaskaDesktop::open(123,42,[&](QString s){
+        if (!draft.matches(composer.textCursor())) return;
+        inserted=s;
+        auto where=composer.textCursor();where.insertText(s);
+        composer.setTextCursor(where);
+    });
     QPointer<QDialog> dialog=runtime->panel;
     VERIFY(dialog);
     auto tabs=dialog->findChild<QTabWidget*>();
@@ -93,6 +125,8 @@ int main(int argc,char **argv) {
     list->setCurrentRow(0);
     VERIFY(body->toPlainText()=="Изменено {date}");
     VERIFY(click("Вставить") && inserted.startsWith("Изменено ") && !inserted.contains("{date}"));
+    VERIFY(composer.toPlainText()=="abc"+inserted+" XYZ");
+    VERIFY(!draft.matches(composer.textCursor()));
     switchAccount(0);
     VERIFY(!dialog && !runtime);
     switchAccount(124);
@@ -116,7 +150,20 @@ int main(int argc,char **argv) {
     dialog=runtime->panel;
     VERIFY(dialog && dialog->findChild<QTabWidget*>()->count()==6);
     VERIFY(runtime->navigation.commands.isFavorite("123","mitaska.tab.Фокус"));
-    switchAccount(0);
+    MitaskaDesktop::closePanel(123);
     VERIFY(!dialog);
+    auto &nav=runtime->navigation;
+    const ReadingPoint one{"123","10",{},100,0},two{"123","20",{},200,0},other{"123","30",{},300,0};
+    nav.visit("window-A",one);
+    nav.visit("window-B",other);
+    nav.visit("window-A",two);
+    const auto available=[](const ReadingPoint&){return true;};
+    using D=Rewind::Direction;
+    VERIFY(nav.rewind.move("window-A",two,D::Back,available)==one);
+    nav.rememberJump();nav.visit("window-A",one);
+    VERIFY(nav.rewind.move("window-A",one,D::Forward,available)==two);
+    VERIFY(!nav.rewind.move("window-B",other,D::Back,available));
+    switchAccount(0);
+    VERIFY(!runtime);
     return 0;
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include <QString>
+#include <QList>
 #include <functional>
 namespace MitaskaDesktop {
 enum class Action { Typing, Voice, Round, Video, Upload, Cancel, Incoming, VoiceReceived, RoundReceived, VideoReceived };
@@ -9,6 +10,14 @@ void closePanel(quint64 id);
 void open(quint64 id,quint64 peer=0,std::function<void(QString)> insert={},bool context=false);
 }
 namespace MitaskaDesktop {
+struct ChatMeta {
+    quint64 peer;
+    QString title;
+    int kind;
+    bool archived,muted,pinned,unread,mentions,draft;
+    qint64 order;
+};
+void updateFolders(quint64 account,const QList<ChatMeta> &rows);
 void navigate(quint64 account, quint64 window, quint64 peer, QString name, int kind, qint64 message,
     std::function<bool(quint64,qint64,bool)> jump);
 }

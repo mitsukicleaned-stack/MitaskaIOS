@@ -275,14 +275,26 @@ void MitaskaDesktop::navigate(quint64 id,quint64 window,quint64 peer,QString nam
     auto &n=runtime->navigation;
     auto key=QString::number(window);
     auto chat=QString::number(peer);
-    if(n.window==key && n.point.chat!=chat && n.point.message>0 && n.point!=n.lastJump)
-        n.rewind.leave(key,n.point);
-    n.lastJump={};
-    n.window=key;n.point={runtime->account,chat,{},message,0};
+    n.visit(key,{runtime->account,chat,{},message,0});
     n.jump=std::move(jump);
     ChatSnapshot item{runtime->account,chat,name,static_cast<ChatKind>(kind)};
     item.order=QDateTime::currentMSecsSinceEpoch();
     n.current=item;n.folders.upsert(item);
+}
+void MitaskaDesktop::updateFolders(quint64 id,const QList<ChatMeta> &rows) {
+    if (!runtime || runtime->account!=QString::number(id) || runtime->panel) return;
+    auto &n=runtime->navigation;
+    QList<ChatSnapshot> snapshots;
+    bool hasCurrent=false;
+    for (const auto &row:rows) {
+        if (!row.peer || row.kind<0 || row.kind>3) continue;
+        const auto peer=QString::number(row.peer);
+        if (peer==n.current.peerId) hasCurrent=true;
+        snapshots.push_back({runtime->account,peer,row.title,static_cast<ChatKind>(row.kind),
+            row.archived,row.muted,row.pinned,row.unread,row.mentions,row.draft,false,row.order});
+    }
+    if (!hasCurrent && !n.current.peerId.isEmpty()) snapshots.push_back(n.current);
+    n.folders.reset(runtime->account,snapshots);
 }
 namespace MitaskaDesktop {
 void tools(quint64 id,std::function<void()> translate,std::function<void()> downloads) {

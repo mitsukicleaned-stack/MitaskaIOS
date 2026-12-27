@@ -50,27 +50,32 @@ Result<QString> SmartBookmarkService::add(const MessageReference &reference,
     bookmarks_.append({id, reference, collectionId.isEmpty() ? "default" : collectionId,
                        tags, QDateTime::currentSecsSinceEpoch()});
     auto saved = save();
-    if (!saved.ok()) return Result<QString>::failure(saved.error());
+    if (!saved.ok()) { bookmarks_.removeLast(); return Result<QString>::failure(saved.error()); }
     return Result<QString>::success(id);
 }
 
 Result<void> SmartBookmarkService::remove(const QString &id) {
     for (qsizetype i = 0; i < bookmarks_.size(); ++i) {
         if (bookmarks_[i].id != id) continue;
-        bookmarks_.removeAt(i);
-        return save();
+        const auto previous = bookmarks_.takeAt(i);
+        const auto saved = save();
+        if (!saved.ok()) bookmarks_.insert(i, previous);
+        return saved;
     }
     return Result<void>::failure(error(ErrorCode::NotFound, id));
 }
 
 Result<void> SmartBookmarkService::pruneUnavailable(ISmartBookmarkHost *host) {
     if (!host) return Result<void>::failure(error(ErrorCode::InvalidArgument, "No host"));
+    const auto previous = bookmarks_;
     for (qsizetype i = bookmarks_.size() - 1; i >= 0; --i) {
         const auto state = host->availability(bookmarks_[i].reference);
         if (state == BookmarkAvailability::Deleted || state == BookmarkAvailability::Inaccessible)
             bookmarks_.removeAt(i);
     }
-    return save();
+    const auto saved = save();
+    if (!saved.ok()) bookmarks_ = previous;
+    return saved;
 }
 
 Result<void> SmartBookmarkService::open(const QString &id, ISmartBookmarkHost *host) {
@@ -79,8 +84,9 @@ Result<void> SmartBookmarkService::open(const QString &id, ISmartBookmarkHost *h
         if (bookmarks_[i].id != id) continue;
         const auto state = host->availability(bookmarks_[i].reference);
         if (state == BookmarkAvailability::Deleted || state == BookmarkAvailability::Inaccessible) {
-            bookmarks_.removeAt(i);
-            save();
+            const auto previous = bookmarks_.takeAt(i);
+            const auto saved = save();
+            if (!saved.ok()) { bookmarks_.insert(i, previous); return saved; }
             return Result<void>::failure(error(ErrorCode::NotFound, "Message was removed"));
         }
         if (state != BookmarkAvailability::Available)

@@ -14,7 +14,8 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
     AppearanceService look;
     CommandRegistry commands;
     ChatSnapshot current;
-    ReadingPoint point,lastJump;
+    ReadingPoint point;
+    QHash<QString,ReadingPoint> lastPoints, skipLeave;
     QString window;
     std::function<bool(quint64,qint64,bool)> jump;
     QPointer<QDialog> panel;
@@ -22,7 +23,18 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
     void load() {
         marks.reload();look.reload();folders.reset(settings->accountId(),{});
         rewind.session(settings->accountId());
+        lastPoints.clear();skipLeave.clear();
     }
+    void visit(const QString &key,const ReadingPoint &next) {
+        const auto previous=lastPoints.value(key);
+        if(previous.chat!=next.chat && previous.message>0 && previous!=skipLeave.value(key))
+            rewind.leave(key,previous);
+        skipLeave.remove(key);
+        lastPoints.insert(key,next);
+        window=key;
+        point=next;
+    }
+    void rememberJump() { skipLeave.insert(window,point); }
     BookmarkAvailability availability(const MessageReference &m) override {
         if(m.accountId!=settings->accountId() || !jump || !jump(m.peerId.toULongLong(),m.messageId,false))
             return BookmarkAvailability::TemporarilyUnavailable;
@@ -58,7 +70,7 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
                         return jump(p.chat.toULongLong(),p.message,false);
                     });
                     if(!dest) {status->setText("Нет доступных переходов");return;}
-                    if(jump(dest->chat.toULongLong(),dest->message,true)) { lastJump=point; d->close(); }
+                    if(jump(dest->chat.toULongLong(),dest->message,true)) { rememberJump(); d->close(); }
                 });
             }
             auto tag=new QLineEdit;tag->setPlaceholderText("Тег закладки");v->addWidget(tag);
@@ -86,7 +98,10 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
                 if(auto i=list->currentItem()){marks.remove(i->data(Qt::UserRole).toString());fill();}
             });
             auto folder=new QComboBox;v->addWidget(folder);
-            folder->addItem("Открытые за сеанс · личные","builtin.private");
+            folder->addItem("Личные","builtin.private");
+            folder->addItem("Непрочитанные","builtin.unread");
+            folder->addItem("Упоминания","builtin.mentions");
+            folder->addItem("Черновики","builtin.drafts");
             folder->addItem("Группы","builtin.groups");
             folder->addItem("Каналы","builtin.channels");
             folder->addItem("Боты","builtin.bots");

@@ -62,7 +62,7 @@ Result<QString> QuickReplyService::addCategory(const QString &name) {
     const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     categories_.insert(id, trimmed);
     auto saved = save();
-    if (!saved.ok()) return Result<QString>::failure(saved.error());
+    if (!saved.ok()) { categories_.remove(id); return Result<QString>::failure(saved.error()); }
     return Result<QString>::success(id);
 }
 
@@ -99,9 +99,15 @@ Result<void> QuickReplyService::update(const QuickReply &reply) {
 Result<void> QuickReplyService::remove(const QString &id) {
     for (qsizetype i = 0; i < replies_.size(); ++i) {
         if (replies_[i].id != id) continue;
+        const auto previous = removed_;
         removed_ = replies_[i];
         replies_.removeAt(i);
-        return save();
+        const auto saved = save();
+        if (!saved.ok()) {
+            replies_.insert(i, *removed_);
+            removed_ = previous;
+        }
+        return saved;
     }
     return Result<void>::failure(error(ErrorCode::NotFound, id));
 }
@@ -111,8 +117,10 @@ Result<void> QuickReplyService::restoreLastRemoved() {
     if (replies_.size() >= 1000)
         return Result<void>::failure(error(ErrorCode::Capacity, "Reply limit"));
     replies_.append(*removed_);
-    removed_.reset();
-    return save();
+    const auto saved = save();
+    if (saved.ok()) removed_.reset();
+    else replies_.removeLast();
+    return saved;
 }
 
 QList<QuickReply> QuickReplyService::search(

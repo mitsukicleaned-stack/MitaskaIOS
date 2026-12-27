@@ -12,6 +12,7 @@ void DownloadManagerService::reload(IDownloadHost *host) {
     items_.clear();
     history_.clear();
     accountId_ = settings_->accountId();
+    parallel_ = std::clamp(settings_->value(SettingScope::Account, "downloadParallel").toInt(2), 1, 8);
     for (const auto &value : settings_->value(SettingScope::Account, "downloadHistory").toArray()) {
         const auto o = value.toObject();
         history_.append({o.value("id").toString(),
@@ -22,6 +23,7 @@ void DownloadManagerService::reload(IDownloadHost *host) {
     }
     if (!host || accountId_.isEmpty()) return;
     for (const auto &native : host->activeDownloads(accountId_)) {
+        if (native.accountId != accountId_ || native.nativeId.isEmpty()) continue;
         items_.append({QUuid::createUuid().toString(QUuid::WithoutBraces),
             {native.accountId, native.peerId, native.mediaReference, native.displayName,
              native.mediaType, 0},
@@ -37,8 +39,9 @@ int DownloadManagerService::parallel() const { return parallel_; }
 Result<void> DownloadManagerService::setParallel(int value) {
     if (value < 1 || value > 8)
         return Result<void>::failure(error(ErrorCode::InvalidArgument, "Parallel range is 1–8"));
-    parallel_ = value;
-    return settings_->set(SettingScope::Account, "downloadParallel", value);
+    const auto saved = settings_->set(SettingScope::Account, "downloadParallel", value);
+    if (saved.ok()) parallel_ = value;
+    return saved;
 }
 
 Result<QString> DownloadManagerService::enqueue(
@@ -89,7 +92,10 @@ Result<void> DownloadManagerService::pause(const QString &id, IDownloadHost *hos
         if (item.status != DownloadStatus::Active || !host || !host->capabilities().pause)
             return Result<void>::failure(error(ErrorCode::Unavailable, "Pause unavailable"));
         auto result = host->pause(item.nativeId);
-        if (result.ok()) item.status = DownloadStatus::Paused;
+        if (result.ok()) {
+            item.status = DownloadStatus::Paused;
+            pump(host);
+        }
         return result;
     }
     return Result<void>::failure(error(ErrorCode::NotFound, id));
@@ -100,6 +106,11 @@ Result<void> DownloadManagerService::resume(const QString &id, IDownloadHost *ho
         if (item.id != id) continue;
         if (item.status != DownloadStatus::Paused || !host || !host->capabilities().resume)
             return Result<void>::failure(error(ErrorCode::Unavailable, "Resume unavailable"));
+        const auto active = std::count_if(items_.cbegin(), items_.cend(), [](const auto &entry) {
+            return entry.status == DownloadStatus::Active;
+        });
+        if (active >= std::max(1, std::min(parallel_, host->capabilities().maxParallel)))
+            return Result<void>::failure(error(ErrorCode::Unavailable, "Download queue is full"));
         auto result = host->resume(item.nativeId);
         if (result.ok()) item.status = DownloadStatus::Active;
         return result;
@@ -114,16 +125,21 @@ Result<void> DownloadManagerService::cancel(const QString &id, IDownloadHost *ho
             item.status = DownloadStatus::Cancelled;
             return Result<void>::success();
         }
-        if (!host || item.nativeId.isEmpty() || !host->capabilities().cancel)
+        if ((item.status != DownloadStatus::Active && item.status != DownloadStatus::Paused)
+                || !host || item.nativeId.isEmpty() || !host->capabilities().cancel)
             return Result<void>::failure(error(ErrorCode::Unavailable, "Cancel unavailable"));
         auto result = host->cancel(item.nativeId);
-        if (result.ok()) item.status = DownloadStatus::Cancelled;
+        if (result.ok()) {
+            item.status = DownloadStatus::Cancelled;
+            pump(host);
+        }
         return result;
     }
     return Result<void>::failure(error(ErrorCode::NotFound, id));
 }
 
 Result<void> DownloadManagerService::retry(const QString &id, IDownloadHost *host) {
+    if (!host) return Result<void>::failure(error(ErrorCode::Unavailable, "Download host unavailable"));
     for (auto &item : items_) {
         if (item.id != id) continue;
         if (item.status != DownloadStatus::Failed && item.status != DownloadStatus::Cancelled)
@@ -139,8 +155,10 @@ Result<void> DownloadManagerService::retry(const QString &id, IDownloadHost *hos
 
 void DownloadManagerService::finished(const QString &nativeId,
         const QString &failure, IDownloadHost *host) {
+    if (nativeId.isEmpty()) return;
     for (auto &item : items_) {
-        if (item.nativeId != nativeId || item.status != DownloadStatus::Active) continue;
+        if (item.nativeId != nativeId || (item.status != DownloadStatus::Active
+                && item.status != DownloadStatus::Paused)) continue;
         item.status = failure.isEmpty() ? DownloadStatus::Completed : DownloadStatus::Failed;
         item.error = failure;
         history_.prepend(item);
@@ -163,8 +181,9 @@ Result<void> DownloadManagerService::saveHistory() {
 }
 
 void DownloadManagerService::clearHistory() {
+    const auto previous = history_;
     history_.clear();
-    saveHistory();
+    if (!saveHistory().ok()) history_ = previous;
 }
 
 ModuleDescriptor DownloadManagerModule::descriptor() const {

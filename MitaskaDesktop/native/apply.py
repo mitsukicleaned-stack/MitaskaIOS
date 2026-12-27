@@ -45,6 +45,8 @@ patch('history/history_widget.cpp',
 ('#include "history/history_widget.h"', '''#include "history/history_widget.h"
 #include <QShortcut>
 #include "Mitaska/native/PanelShortcut.h"
+#include "Mitaska/native/FolderBridge.h"
+#include "Mitaska/native/DraftGuard.h"
 #include "boxes/translate_box.h"
 #include "info/info_memento.h"
 #include "info/downloads/info_downloads_widget.h"'''),
@@ -62,14 +64,13 @@ patch('history/history_widget.cpp',
     // A settings-only dialog must not swallow a new chat-context request.
     MitaskaDesktop::closePanel(session().uniqueId());
     const auto peerId=_peer->id;
-    const auto cursor=canInsert ? _field->textCursor() : QTextCursor();
-    const auto revision=canInsert ? cursor.document()->revision() : -1;
+    const auto guard=MitaskaDesktop::DraftGuard(canInsert ? _field->textCursor() : QTextCursor());
     const auto top=(_history && _history->scrollTopItem)
         ? _history->scrollTopItem->data().get()
         : (_history ? _history->lastMessage() : nullptr);
     const auto message=(top && top->isRegular() && top->allowsForward() && !top->ttlDestroyAt())
         ? top->id.bare : 0;
-    MitaskaDesktop::navigate(session().uniqueId(),quintptr(this),peerId.value,_peer->name(),
+    MitaskaDesktop::navigate(session().uniqueId(),quintptr(controller().get()),peerId.value,_peer->name(),
         _peer->isUser()?(_peer->isBot()?3:0):(_peer->isBroadcast()?2:1),message,
         [weak=QPointer<HistoryWidget>(this)](quint64 raw,qint64 msg,bool go) {
             if(!weak || !raw) return false;
@@ -83,9 +84,9 @@ patch('history/history_widget.cpp',
             return true;
         });
     MitaskaDesktop::tools(session().uniqueId(),
-        [weak=QPointer<HistoryWidget>(this),peerId,revision] {
-            if(!weak || !weak->_peer || weak->_peer->id!=peerId || !weak->_field
-                || weak->_field->textCursor().document()->revision()!=revision) return;
+        [weak=QPointer<HistoryWidget>(this),peerId,guard] {
+            if(!weak || !weak->isVisible() || !weak->_peer || weak->_peer->id!=peerId || !weak->_field
+                || !weak->_field->isVisible() || !guard.matches(weak->_field->textCursor())) return;
             const auto text=weak->_field->getTextWithTags().text;
             if(text.trimmed().isEmpty())return;
             weak->controller()->show(Box(Ui::TranslateBox,weak->_history->peer,
@@ -98,11 +99,10 @@ patch('history/history_widget.cpp',
             if (!weak || !weak->_peer || weak->_peer->id!=peerId ||
                 !weak->_field || !weak->_field->isVisible() || !weak->_canSendTexts
                 || weak->_editMsgId || weak->shouldShowRichDraftPreview()) return;
-            auto current=weak->_field->textCursor();
-            if(current.document()==cursor.document() && current.document()->revision()==revision
-                && current.position()==cursor.position() && current.anchor()==cursor.anchor())
-                weak->insertTextAtCursor(text);
+            if(weak->isVisible() && !weak->_draftHeldWithoutField
+                && guard.matches(weak->_field->textCursor())) weak->insertTextAtCursor(text);
         };
+    MitaskaDesktop::refreshSmartFolders(session());
     MitaskaDesktop::open(session().uniqueId(), _peer->isUser()?peerId.value:0,
         std::move(insert),true);
     return true;
@@ -157,6 +157,8 @@ patch('history/view/history_view_chat_section.cpp',
 #include <QShortcut>
 #include <QTextCursor>
 #include <QPointer>
+#include "Mitaska/native/FolderBridge.h"
+#include "Mitaska/native/DraftGuard.h"
 #include "boxes/translate_box.h"
 #include "info/info_memento.h"
 #include "info/downloads/info_downloads_widget.h"'''),
@@ -173,8 +175,7 @@ patch('history/view/history_view_chat_section.cpp',
     const auto view = _id;
     const auto peerId = _peer->id;
     const auto field = _composeControls->mitaskaWritableField();
-    const auto cursor = field ? field->textCursor() : QTextCursor();
-    const auto revision = field ? cursor.document()->revision() : -1;
+    const auto guard = MitaskaDesktop::DraftGuard(field ? field->textCursor() : QTextCursor());
     ListMemento state;
     if (_inner) _inner->saveState(&state);
     const auto topId = state.scrollTopState().item.fullId;
@@ -182,7 +183,7 @@ patch('history/view/history_view_chat_section.cpp',
     const auto message = (top && top->isRegular() && top->allowsForward() && !top->ttlDestroyAt())
         ? top->id.bare : 0;
     MitaskaDesktop::closePanel(session().uniqueId());
-    MitaskaDesktop::navigate(session().uniqueId(),quintptr(this),peerId.value,_peer->name(),
+    MitaskaDesktop::navigate(session().uniqueId(),quintptr(controller().get()),peerId.value,_peer->name(),
         _peer->isUser()?(_peer->isBot()?3:0):(_peer->isBroadcast()?2:1),message,
         [weak=QPointer<ChatWidget>(this)](quint64 raw, qint64 msg, bool go) {
             if (!weak || !raw) return false;
@@ -195,14 +196,12 @@ patch('history/view/history_view_chat_section.cpp',
                 msg?MsgId(msg):ShowAtUnreadMsgId);
             return true;
         });
-    const auto currentField = [weak=QPointer<ChatWidget>(this), view, cursor, revision]()
+    const auto currentField = [weak=QPointer<ChatWidget>(this), view, guard]()
         -> Ui::InputField* {
             if (!weak || !weak->isVisible() || weak->_id != view) return nullptr;
             const auto current = weak->_composeControls->mitaskaWritableField();
             if (!current) return nullptr;
-            const auto c = current->textCursor();
-            return (c.document()==cursor.document() && c.document()->revision()==revision
-                && c.position()==cursor.position() && c.anchor()==cursor.anchor()) ? current : nullptr;
+            return guard.matches(current->textCursor()) ? current : nullptr;
         };
     MitaskaDesktop::tools(session().uniqueId(),
         [weak=QPointer<ChatWidget>(this),currentField] {
@@ -219,6 +218,7 @@ patch('history/view/history_view_chat_section.cpp',
     if (field) insert=[weak=QPointer<ChatWidget>(this),currentField](QString text) {
         if (weak && currentField()) weak->insertTextAtCursor(text);
     };
+    MitaskaDesktop::refreshSmartFolders(session());
     MitaskaDesktop::open(session().uniqueId(),_peer->isUser()?peerId.value:0,
         std::move(insert),true);
     return true;
