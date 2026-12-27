@@ -48,8 +48,19 @@ Result<QString> DownloadManagerService::enqueue(
         const DownloadRequest &request, IDownloadHost *host) {
     if (!host || request.accountId != accountId_ || request.accountId.isEmpty() ||
         request.peerId.isEmpty() || request.mediaReference.isEmpty() ||
-        request.priority < -100 || request.priority > 100 || items_.size() >= 2000)
+        request.priority < -100 || request.priority > 100)
         return Result<QString>::failure(error(ErrorCode::InvalidArgument, "Invalid download"));
+    // Bound the visible queue, not the lifetime number of downloads.
+    // Never evict pending, active or paused requests.
+    if (items_.size() >= 2000) {
+        const auto oldestTerminal = std::find_if(items_.begin(), items_.end(), [](const auto &item) {
+            return item.status == DownloadStatus::Completed
+                || item.status == DownloadStatus::Failed || item.status == DownloadStatus::Cancelled;
+        });
+        if (oldestTerminal == items_.end())
+            return Result<QString>::failure(error(ErrorCode::Unavailable, "Download queue is full"));
+        items_.erase(oldestTerminal);
+    }
     const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     items_.append({id, request, DownloadStatus::Pending, {}, {},
                    QDateTime::currentSecsSinceEpoch()});
@@ -60,7 +71,7 @@ Result<QString> DownloadManagerService::enqueue(
 void DownloadManagerService::pump(IDownloadHost *host) {
     if (!host) return;
     const auto capabilities = host->capabilities();
-    const auto limit = std::max(1, std::min(parallel_, capabilities.maxParallel));
+    const auto limit = std::max(0, std::min(parallel_, capabilities.maxParallel));
     auto active = std::count_if(items_.cbegin(), items_.cend(), [](const auto &item) {
         return item.status == DownloadStatus::Active;
     });
@@ -78,6 +89,11 @@ void DownloadManagerService::pump(IDownloadHost *host) {
         if (!started.ok()) {
             items_[index].status = DownloadStatus::Failed;
             items_[index].error = started.error().message;
+            continue;
+        }
+        if (started.value().isEmpty()) {
+            items_[index].status = DownloadStatus::Failed;
+            items_[index].error = QStringLiteral("Download host returned an empty handle");
             continue;
         }
         items_[index].status = DownloadStatus::Active;
@@ -109,7 +125,7 @@ Result<void> DownloadManagerService::resume(const QString &id, IDownloadHost *ho
         const auto active = std::count_if(items_.cbegin(), items_.cend(), [](const auto &entry) {
             return entry.status == DownloadStatus::Active;
         });
-        if (active >= std::max(1, std::min(parallel_, host->capabilities().maxParallel)))
+        if (active >= std::max(0, std::min(parallel_, host->capabilities().maxParallel)))
             return Result<void>::failure(error(ErrorCode::Unavailable, "Download queue is full"));
         auto result = host->resume(item.nativeId);
         if (result.ok()) item.status = DownloadStatus::Active;

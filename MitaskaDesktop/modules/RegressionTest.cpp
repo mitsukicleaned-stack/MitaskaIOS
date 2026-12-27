@@ -39,11 +39,12 @@ struct AppearanceHost final : IAppearanceHost {
     void cancelPreview() override {}
 };
 struct DownloadHost final : IDownloadHost {
-    int serial=0;
+    int serial=0, capacity=4;
+    bool emptyHandle=false;
     QList<NativeDownload> loaded;
-    NativeDownloadCapabilities capabilities() const override {return {true,true,true,false,4};}
+    NativeDownloadCapabilities capabilities() const override {return {true,true,true,false,capacity};}
     QList<NativeDownload> activeDownloads(const QString &) override {return loaded;}
-    Result<QString> start(const DownloadRequest &) override {return Result<QString>::success(QString::number(++serial));}
+    Result<QString> start(const DownloadRequest &) override {return Result<QString>::success(emptyHandle?QString():QString::number(++serial));}
     Result<void> pause(const QString &) override {return Result<void>::success();}
     Result<void> resume(const QString &) override {return Result<void>::success();}
     Result<void> cancel(const QString &) override {return Result<void>::success();}
@@ -159,6 +160,26 @@ int main(int argc,char **argv) {
     downloads.loaded={{"foreign","B","peer","m","other","file",false}};
     dm.reload(&downloads);
     VERIFY(dm.parallel()==1 && dm.items().isEmpty() && dm.history().size()==1);
+
+    downloads.loaded.clear();
+    downloads.capacity=0;
+    dm.reload(&downloads);
+    const auto deferred=dm.enqueue({"A","peer","deferred","pending","file",0},&downloads);
+    VERIFY(deferred.ok() && dm.items().constFirst().status==DownloadStatus::Pending);
+    downloads.capacity=4;
+    downloads.emptyHandle=true;
+    const auto invalidHandle=dm.enqueue({"A","peer","invalid","invalid","file",0},&downloads);
+    VERIFY(invalidHandle.ok() && dm.items().constLast().status==DownloadStatus::Failed);
+    downloads.emptyHandle=false;
+    dm.reload(&downloads);
+    const auto keep=dm.enqueue({"A","peer","keep","active","file",0},&downloads);
+    VERIFY(keep.ok());
+    for(int i=0;i<2005;++i) {
+        const auto transient=dm.enqueue({"A","peer",QString::number(i),"cancelled","file",0},&downloads);
+        VERIFY(transient.ok() && dm.cancel(transient.value(),&downloads).ok());
+    }
+    VERIFY(dm.items().size()==2000);
+    VERIFY(dm.items().constFirst().id==keep.value() && dm.items().constFirst().status==DownloadStatus::Active);
 
     const auto knownGood=mem.data["mitaska.settings.device.v1"];
     mem.data["mitaska.settings.device.v1"]=R"({"version":999,"values":{"unknown":"new-client"}})";

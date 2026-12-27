@@ -7,7 +7,11 @@ inline bool matchesPanelShortcut(int key, Qt::KeyboardModifiers modifiers,
         quint32 windowsVirtualKey = 0) {
     constexpr auto mask = Qt::ShiftModifier | Qt::ControlModifier
         | Qt::AltModifier | Qt::MetaModifier;
-    return (key == Qt::Key_M || windowsVirtualKey == 0x4d)
+    // Qt may deliver a Unicode key without native VK metadata (e.g. synthetic
+    // events or some input methods). Russian layout maps the M position to Ь.
+    const bool russianM = key == 0x042c || key == 0x044c;
+    return (key == Qt::Key_M || windowsVirtualKey == 0x4d
+        || (windowsVirtualKey == 0 && russianM))
         && (modifiers & mask) == (Qt::ControlModifier | Qt::AltModifier);
 }
 inline bool isPanelShortcut(const QKeyEvent *event) {

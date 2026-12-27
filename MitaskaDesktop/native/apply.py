@@ -55,6 +55,7 @@ patch('history/history_widget.cpp',
     // context-aware entry. The menu is independent of keyboard layout/AltGr.
     const auto mitaskaShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+M")), this);
     mitaskaShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    mitaskaShortcut->setAutoRepeat(false);
     QObject::connect(mitaskaShortcut, &QShortcut::activated, this, [=] { mitaskaOpenPanel(); });
     _topBar->setMitaskaOpen([=] { mitaskaOpenPanel(); });'''),
 ('bool HistoryWidget::eventFilter(QObject *obj, QEvent *e) {','''bool HistoryWidget::mitaskaOpenPanel() {
@@ -166,6 +167,7 @@ patch('history/view/history_view_chat_section.cpp',
     _topBar->setMitaskaOpen([=] { mitaskaOpenPanel(); });
     const auto mitaskaShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+M")), this);
     mitaskaShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    mitaskaShortcut->setAutoRepeat(false);
     QObject::connect(mitaskaShortcut, &QShortcut::activated, this, [=] { mitaskaOpenPanel(); });
     _composeControls->mitaskaSetOpen([=] { mitaskaOpenPanel(); });
 

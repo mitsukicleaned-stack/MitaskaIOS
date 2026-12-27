@@ -23,6 +23,11 @@ int main(int argc,char **argv) {
     const auto panelMods=Qt::ControlModifier | Qt::AltModifier;
     VERIFY(matchesPanelShortcut(Qt::Key_M,panelMods));
     VERIFY(matchesPanelShortcut(0x042C,panelMods,0x4d)); // RU keyboard on Windows.
+    VERIFY(matchesPanelShortcut(0x042C,panelMods)); // No native VK metadata.
+    VERIFY(!matchesPanelShortcut(0x042C,Qt::NoModifier));
+    VERIFY(!matchesPanelShortcut(0x042C,panelMods,0x4e));
+    const QKeyEvent russianShortcut(QEvent::KeyPress,0x042C,panelMods);
+    VERIFY(isPanelShortcut(&russianShortcut));
     VERIFY(!matchesPanelShortcut(Qt::Key_M,Qt::ControlModifier));
     VERIFY(!matchesPanelShortcut(Qt::Key_M,Qt::AltModifier));
     VERIFY(!matchesPanelShortcut(Qt::Key_M,panelMods | Qt::ShiftModifier));
