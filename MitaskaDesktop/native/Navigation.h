@@ -76,6 +76,8 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
             palette.setColor(QPalette::Highlight,accent);
             palette.setColor(QPalette::HighlightedText,Qt::white);
         }
+        panel->setStyleSheet(QString("QPushButton,QLineEdit,QComboBox {padding:%1px; border:1px solid #8297ad; border-radius:%2px;} QListWidget::item {padding:%1px;}").arg(p.density).arg(p.radius));
+        panel->ensurePolished();
         panel->setPalette(palette);
         panel->setAutoFillBackground(true);
         auto font=QApplication::font();
@@ -86,7 +88,6 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
             l->setSpacing(p.spacing);
             l->setContentsMargins(p.margins,p.margins,p.margins,p.margins);
         }
-        panel->setStyleSheet(QString("QPushButton,QLineEdit,QComboBox {padding:%1px; border:1px solid #8297ad; border-radius:%2px;} QListWidget::item {padding:%1px;}").arg(p.density).arg(p.radius));
         return Result<void>::success();
     }
     Result<void> commitPreview(const AppearanceProfile &p) override { return showPreview(p); }

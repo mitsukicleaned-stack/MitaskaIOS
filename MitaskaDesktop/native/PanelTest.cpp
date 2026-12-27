@@ -20,6 +20,7 @@ using namespace MitaskaDesktop;
 #define VERIFY(x) do{if(!(x)){qWarning("Failed at %d",__LINE__);return 1;}}while(false)
 int main(int argc,char **argv) {
     QApplication app(argc,argv);
+    struct Cleanup { ~Cleanup(){ switchAccount(0); } } cleanup;
     const auto panelMods=Qt::ControlModifier | Qt::AltModifier;
     VERIFY(matchesPanelShortcut(Qt::Key_M,panelMods));
     VERIFY(matchesPanelShortcut(0x042C,panelMods,0x4d)); // RU keyboard on Windows.
@@ -114,7 +115,8 @@ int main(int argc,char **argv) {
     scheme->setCurrentIndex(scheme->findData("dark"));
     density->setValue(12);
     VERIFY(click("Предпросмотр"));
-    VERIFY(dialog->palette().color(QPalette::Window)==QColor("#20252c"));
+    qInfo()<<"Preview window color"<<dialog->palette().color(QPalette::Window).name();
+    VERIFY(dialog->palette().color(QPalette::Window).name()==QStringLiteral("#20252c"));
     VERIFY(click("Отменить предпросмотр"));
     VERIFY(runtime->navigation.look.current().scheme==initialLook.scheme);
     scheme->setCurrentIndex(scheme->findData("dark"));
