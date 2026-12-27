@@ -65,6 +65,8 @@ private:
         FocusHostState previousState;
     };
 
+    FocusResult startFocusAt(const QString &accountKey, const QString &profileId,
+        const QDateTime &now, const QDateTime &end);
     FocusResult restoreSession(const QString &accountKey);
     void ensureDefaultProfiles(const QString &accountKey);
 

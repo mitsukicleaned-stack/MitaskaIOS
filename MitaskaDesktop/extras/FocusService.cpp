@@ -118,17 +118,26 @@ FocusResult FocusService::startFocus(
         const QString &accountKey,
         const QString &profileId,
         int durationMinutes) {
+    if (durationMinutes < 0 || durationMinutes > 7 * 24 * 60) {
+        return failure(
+            FocusError::InvalidSchedule,
+            QStringLiteral("Длительность должна быть от 0 до 10080 минут."));
+    }
+    const auto now = QDateTime::currentDateTimeUtc();
+    return startFocusAt(accountKey, profileId, now,
+        durationMinutes == 0 ? QDateTime() : now.addSecs(qint64(durationMinutes) * 60));
+}
+
+FocusResult FocusService::startFocusAt(
+        const QString &accountKey,
+        const QString &profileId,
+        const QDateTime &now,
+        const QDateTime &end) {
     if (accountKey.isEmpty()
             || !m_profiles.value(accountKey).contains(profileId)) {
         return failure(
             FocusError::InvalidProfile,
             QStringLiteral("Профиль концентрации не найден."));
-    }
-
-    if (durationMinutes < 0 || durationMinutes > 7 * 24 * 60) {
-        return failure(
-            FocusError::InvalidSchedule,
-            QStringLiteral("Длительность должна быть от 0 до 10080 минут."));
     }
 
     if (m_active.contains(accountKey)) {
@@ -169,16 +178,13 @@ FocusResult FocusService::startFocus(
                 : error);
     }
 
-    const QDateTime now = QDateTime::currentDateTimeUtc();
     ActiveSession session;
     session.previousState = previous;
     session.info = {
         .accountKey = accountKey,
         .profileId = profileId,
         .startedAtUtc = now,
-        .endsAtUtc = durationMinutes == 0
-            ? QDateTime()
-            : now.addSecs(qint64(durationMinutes) * 60)
+        .endsAtUtc = end
     };
 
     m_active.insert(accountKey, session);
@@ -226,12 +232,15 @@ void FocusService::maintenance(const QDateTime &utcNow) {
         }
 
         const QDateTime localNow = utcNow.toLocalTime();
-        const auto profileIds = m_profiles.value(account).keys();
+        auto profileIds = m_profiles.value(account).keys();
+        std::sort(profileIds.begin(), profileIds.end());
 
         for (const auto &profileId : profileIds) {
+            if (m_active.contains(account)) break;
             const auto selected = m_profiles.value(account).value(profileId);
 
             for (const auto &schedule : selected.schedules) {
+                if (m_active.contains(account)) break;
                 if (!schedule.enabled || !schedule.isValid()) {
                     continue;
                 }
@@ -261,14 +270,8 @@ void FocusService::maintenance(const QDateTime &utcNow) {
                         continue;
                     }
 
-                    const int remainingMinutes = qMax(
-                        1,
-                        int((localNow.secsTo(end) + 59) / 60));
-
-                    const auto result = startFocus(
-                        account,
-                        profileId,
-                        remainingMinutes);
+                    const auto result = startFocusAt(
+                        account, profileId, utcNow.toUTC(), end.toUTC());
 
                     if (result.succeeded()) {
                         m_completedScheduleRuns.insert(runId);

@@ -53,6 +53,7 @@ private slots:
     void focusAppliesWhitelistAndRestoresSnapshot();
     void expiredSessionIsRestored();
     void schedulesStartOnce();
+    void overlappingSchedulesUseExactExpiry();
     void settingsRoundTrip();
 };
 
@@ -126,6 +127,44 @@ void TestFocus::schedulesStartOnce() {
 
     service.maintenance(QDateTime::currentDateTimeUtc());
     QCOMPARE(host.restored.size(), restoreCount);
+}
+
+void TestFocus::overlappingSchedulesUseExactExpiry() {
+    FakeFocusHost host;
+    FocusService service(&host);
+    service.start();
+
+    const QDate date(2025, 1, 20);
+    const QDateTime start(date, QTime(10, 0), Qt::LocalTime);
+    const auto now = start.addSecs(19 * 60 + 45).toUTC();
+    const auto end = start.addSecs(20 * 60).toUTC();
+    FocusSchedule schedule;
+    schedule.id = QStringLiteral("overlap");
+    schedule.daysOfWeek = {date.dayOfWeek()};
+    schedule.start = start.time();
+    schedule.durationMinutes = 20;
+    FocusProfile first;
+    first.id = QStringLiteral("a-first");
+    first.title = QStringLiteral("First");
+    first.schedules = {schedule, schedule};
+    FocusProfile second = first;
+    second.id = QStringLiteral("z-second");
+    QVERIFY(service.setProfile("a", second));
+    QVERIFY(service.setProfile("a", first));
+    int errors = 0;
+    connect(&service, &FocusService::errorOccurred, &service,
+        [&](const QString &, const QString &) { ++errors; });
+    service.maintenance(now);
+    const auto active = service.activeSession("a");
+    QVERIFY(active.has_value());
+    QCOMPARE(active->profileId, first.id);
+    QCOMPARE(active->startedAtUtc, now);
+    QCOMPARE(active->endsAtUtc, end);
+    QCOMPARE(errors, 0);
+    service.maintenance(end);
+    QVERIFY(!service.activeSession("a").has_value());
+    QCOMPARE(host.restored.size(), 1);
+    QCOMPARE(errors, 0);
 }
 
 void TestFocus::settingsRoundTrip() {
