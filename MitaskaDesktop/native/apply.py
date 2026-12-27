@@ -44,6 +44,7 @@ patch('history/view/history_view_top_bar_widget.cpp',
 patch('history/history_widget.cpp',
 ('#include "history/history_widget.h"', '''#include "history/history_widget.h"
 #include <QShortcut>
+#include "Mitaska/native/PanelShortcut.h"
 #include "boxes/translate_box.h"
 #include "info/info_memento.h"
 #include "info/downloads/info_downloads_widget.h"'''),
@@ -111,8 +112,7 @@ bool HistoryWidget::eventFilter(QObject *obj, QEvent *e) {
     if (_peer && _field && obj == _field->rawTextEdit() &&
         (e->type()==QEvent::KeyPress || e->type()==QEvent::ShortcutOverride)) {
         const auto k=static_cast<QKeyEvent*>(e);
-        if (k->key()==Qt::Key_M &&
-            (k->modifiers() & kCommonModifiers)==(Qt::ControlModifier | Qt::AltModifier)) {
+        if (MitaskaDesktop::isPanelShortcut(k)) {
             if (e->type()==QEvent::ShortcutOverride) {
                 e->accept();
                 return true;
@@ -121,6 +121,110 @@ bool HistoryWidget::eventFilter(QObject *obj, QEvent *e) {
             return true;
         }
     }'''))
+# Modern ChatWidget (including Saved Messages) is not HistoryWidget.
+patch('history/view/controls/history_view_compose_controls.h',
+('	[[nodiscard]] Ui::InputField *fieldForMention() const;', '''	[[nodiscard]] Ui::InputField *fieldForMention() const;
+    [[nodiscard]] Ui::InputField *mitaskaWritableField() const;
+    void mitaskaSetOpen(std::function<void()> callback);'''))
+patch('history/view/controls/history_view_compose_controls.cpp',
+('#include "history/view/controls/history_view_compose_controls.h"', '''#include "history/view/controls/history_view_compose_controls.h"
+#include "Mitaska/native/PanelShortcut.h"'''),
+('Ui::InputField *ComposeControls::fieldForMention() const {', '''Ui::InputField *ComposeControls::mitaskaWritableField() const {
+    if (!canSendTexts() || isEditingMessage() || _draftHeldWithoutField
+        || _draftHeldByRecording || shouldShowRichDraftPreview()) return nullptr;
+    return fieldForMention();
+}
+void ComposeControls::mitaskaSetOpen(std::function<void()> callback) {
+    // Installed on the real edit widget, even if the composer is hidden initially.
+    base::install_event_filter(_wrap.get(), _field->rawTextEdit(),
+        [callback=std::move(callback)](not_null<QEvent*> e) {
+            using Result = base::EventFilterResult;
+            if (e->type()!=QEvent::ShortcutOverride && e->type()!=QEvent::KeyPress)
+                return Result::Continue;
+            const auto k=static_cast<QKeyEvent*>(e.get());
+            if (!MitaskaDesktop::isPanelShortcut(k)) return Result::Continue;
+            e->accept();
+            if (e->type()==QEvent::KeyPress && !k->isAutoRepeat()) callback();
+            return Result::Cancel;
+        });
+}
+Ui::InputField *ComposeControls::fieldForMention() const {'''))
+patch('history/view/history_view_chat_section.h',
+('	void resizeEvent(QResizeEvent *e) override;', '''	bool mitaskaOpenPanel();
+    void resizeEvent(QResizeEvent *e) override;'''))
+patch('history/view/history_view_chat_section.cpp',
+('#include "history/view/history_view_chat_section.h"', '''#include "history/view/history_view_chat_section.h"
+#include <QShortcut>
+#include <QTextCursor>
+#include <QPointer>
+#include "boxes/translate_box.h"
+#include "info/info_memento.h"
+#include "info/downloads/info_downloads_widget.h"'''),
+('	_topBar->show();\n\n\t_topBar->deleteSelectionRequest(', '''	_topBar->show();
+    _topBar->setMitaskaOpen([=] { mitaskaOpenPanel(); });
+    const auto mitaskaShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+M")), this);
+    mitaskaShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    QObject::connect(mitaskaShortcut, &QShortcut::activated, this, [=] { mitaskaOpenPanel(); });
+    _composeControls->mitaskaSetOpen([=] { mitaskaOpenPanel(); });
+
+	_topBar->deleteSelectionRequest('''),
+('bool ChatWidget::insertTextAtCursor(const QString &text) {', '''bool ChatWidget::mitaskaOpenPanel() {
+    if (!isVisible()) return false;
+    const auto view = _id;
+    const auto peerId = _peer->id;
+    const auto field = _composeControls->mitaskaWritableField();
+    const auto cursor = field ? field->textCursor() : QTextCursor();
+    const auto revision = field ? cursor.document()->revision() : -1;
+    ListMemento state;
+    if (_inner) _inner->saveState(&state);
+    const auto topId = state.scrollTopState().item.fullId;
+    const auto top = topId.peer == peerId ? session().data().message(topId) : nullptr;
+    const auto message = (top && top->isRegular() && top->allowsForward() && !top->ttlDestroyAt())
+        ? top->id.bare : 0;
+    MitaskaDesktop::closePanel(session().uniqueId());
+    MitaskaDesktop::navigate(session().uniqueId(),quintptr(this),peerId.value,_peer->name(),
+        _peer->isUser()?(_peer->isBot()?3:0):(_peer->isBroadcast()?2:1),message,
+        [weak=QPointer<ChatWidget>(this)](quint64 raw, qint64 msg, bool go) {
+            if (!weak || !raw) return false;
+            const auto peer=PeerId(raw);
+            if (msg) {
+                const auto item=weak->session().data().message(FullMsgId(peer,MsgId(msg)));
+                if (!item || !item->isRegular() || !item->allowsForward() || item->ttlDestroyAt()) return false;
+            }
+            if (go) weak->controller()->showPeerHistory(peer,Window::SectionShow::Way::Forward,
+                msg?MsgId(msg):ShowAtUnreadMsgId);
+            return true;
+        });
+    const auto currentField = [weak=QPointer<ChatWidget>(this), view, cursor, revision]()
+        -> Ui::InputField* {
+            if (!weak || !weak->isVisible() || weak->_id != view) return nullptr;
+            const auto current = weak->_composeControls->mitaskaWritableField();
+            if (!current) return nullptr;
+            const auto c = current->textCursor();
+            return (c.document()==cursor.document() && c.document()->revision()==revision
+                && c.position()==cursor.position() && c.anchor()==cursor.anchor()) ? current : nullptr;
+        };
+    MitaskaDesktop::tools(session().uniqueId(),
+        [weak=QPointer<ChatWidget>(this),currentField] {
+            const auto current=currentField();
+            if (!weak || !current) return;
+            const auto text=current->getTextWithTags().text;
+            if (!text.trimmed().isEmpty())
+                weak->controller()->show(Box(Ui::TranslateBox,weak->_peer,
+                    MsgId(),TextWithEntities{text,{}},false));
+        }, [weak=QPointer<ChatWidget>(this)] {
+            if (weak) weak->controller()->showSection(Info::Downloads::Make(weak->session().user()));
+        });
+    std::function<void(QString)> insert;
+    if (field) insert=[weak=QPointer<ChatWidget>(this),currentField](QString text) {
+        if (weak && currentField()) weak->insertTextAtCursor(text);
+    };
+    MitaskaDesktop::open(session().uniqueId(),_peer->isUser()?peerId.value:0,
+        std::move(insert),true);
+    return true;
+}
+
+bool ChatWidget::insertTextAtCursor(const QString &text) {'''))
 patch('window/main_window.cpp',
 ('const auto title = user.isEmpty() ? u"Telegram"_q : user;',
  'const auto title = user.isEmpty() ? u"Mitaska"_q : user;'),

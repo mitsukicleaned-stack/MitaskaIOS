@@ -1,6 +1,7 @@
 // Test the production controller with memory-only persistence.
 #include "../modules/MitaskaCore.h"
 #include "Storage.h"
+#include "PanelShortcut.h"
 namespace MitaskaDesktop {
 struct Memory final : ISettingsStorage {
     inline static QHash<QString,QByteArray> data;
@@ -18,6 +19,15 @@ using namespace MitaskaDesktop;
 #define VERIFY(x) do{if(!(x)){qWarning("Failed at %d",__LINE__);return 1;}}while(false)
 int main(int argc,char **argv) {
     QApplication app(argc,argv);
+    const auto panelMods=Qt::ControlModifier | Qt::AltModifier;
+    VERIFY(matchesPanelShortcut(Qt::Key_M,panelMods));
+    VERIFY(matchesPanelShortcut(0x042C,panelMods,0x4d)); // RU keyboard on Windows.
+    VERIFY(!matchesPanelShortcut(Qt::Key_M,Qt::ControlModifier));
+    VERIFY(!matchesPanelShortcut(Qt::Key_M,Qt::AltModifier));
+    VERIFY(!matchesPanelShortcut(Qt::Key_M,panelMods | Qt::ShiftModifier));
+    VERIFY(!matchesPanelShortcut(Qt::Key_N,panelMods));
+    const QKeyEvent shortcut(QEvent::KeyPress,Qt::Key_M,panelMods);
+    VERIFY(isPanelShortcut(&shortcut));
     switchAccount(123);
     VERIFY(runtime);
     QString inserted;
