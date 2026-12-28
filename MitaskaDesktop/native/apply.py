@@ -367,7 +367,7 @@ void ChatWidget::mitaskaClearDeleted() {
     const auto previous=std::exchange(_mitaskaDeletedViews,{});
     const auto previousMedia=std::exchange(_mitaskaDeletedMedia,{});
     if(!previousMedia.isEmpty() && !Core::Quitting()) {
-        const auto player=Media::Player::instance();
+        const auto player=::Media::Player::instance();
         const auto current=player->current(AudioMsgId::Type::Voice).contextId();
         for(const auto &id:previous) {
             if(id==current) {player->stop(AudioMsgId::Type::Voice);break;}
