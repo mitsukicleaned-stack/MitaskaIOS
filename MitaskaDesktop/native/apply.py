@@ -542,4 +542,6 @@ endforeach()
 set_property(TARGET mitaska_modules PROPERTY INTERFACE_LINK_LIBRARIES "")
 """)
 with (root/'CMakeLists.txt').open('a') as f:
-    f.write("target_link_libraries(Telegram PRIVATE mitaska_history mitaska_extensions mitaska_modules crypt32)\n")
+    # Qt's static network library now pulls in QDnsLookup for proxy feeds;
+    # Telegram's patched Qt targets do not propagate the Windows DNS import lib.
+    f.write("target_link_libraries(Telegram PRIVATE mitaska_history mitaska_extensions mitaska_modules crypt32 dnsapi)\n")
