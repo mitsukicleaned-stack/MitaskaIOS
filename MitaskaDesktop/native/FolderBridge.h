@@ -1,6 +1,6 @@
 #pragma once
 // Included only by the Telegram integration; no message content is collected.
-#include "Mitaska/native/Desktop.h"
+#include "Desktop.h"
 #include "data/data_folder.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"

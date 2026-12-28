@@ -1,6 +1,6 @@
 """Apply to the pinned, Connect-patched Telegram tree in CI."""
 from pathlib import Path
-import sys, shutil
+import sys, shutil, os, re
 root = Path(sys.argv[1]) / 'Telegram'
 base = root / 'SourceFiles'
 package = Path(__file__).resolve().parents[1]
@@ -12,7 +12,17 @@ def patch(file,*changes):
     for before,after in changes:
         if code.count(before)!=1: raise RuntimeError((file,before))
         code=code.replace(before,after)
-    path.write_text('#include "Mitaska/native/Desktop.h"\n'+code,encoding='utf8')
+    # Public Telegram headers are also included by isolated object libraries
+    # (td_iv etc.) which do not inherit Telegram's private include directories.
+    # Only implementation units need the bridge; keep public headers standalone.
+    if path.suffix=='.cpp':
+        code='#include "Mitaska/native/Desktop.h"\n'+code
+        code=re.sub(r'#include "(Mitaska/[^"]+)"',
+            lambda m:'#include "'+Path(os.path.relpath(root/m[1],path.parent)).as_posix()+'"',code)
+    elif file in ('history/view/history_view_top_bar_widget.h',
+                   'history/view/controls/history_view_compose_controls.h'):
+        code=code.replace('#pragma once','#pragma once\n#include <functional>\n#include <utility>',1)
+    path.write_text(code,encoding='utf8')
 
 patch('core/application.cpp',
 ('#include "core/application.h"','#include "core/application.h"\n#include "Mitaska/native/ProxyDiscovery.h"'),

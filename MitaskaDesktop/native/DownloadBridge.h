@@ -1,7 +1,7 @@
 #pragma once
 // Native Telegram file transfers; no alternate network downloader or copied credentials.
-#include "Mitaska/native/Desktop.h"
-#include "Mitaska/modules/DownloadManager.h"
+#include "Desktop.h"
+#include "../modules/DownloadManager.h"
 #include "base/weak_ptr.h"
 #include "core/application.h"
 #include "data/data_download_manager.h"

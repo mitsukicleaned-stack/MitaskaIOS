@@ -1,8 +1,8 @@
 #pragma once
 // Runs on the native Telegram application thread. Public feeds only, no account
 // data sent, no redirects, no commands from feed content.
-#include "Mitaska/native/ProxyFeed.h"
-#include "Mitaska/native/Desktop.h"
+#include "ProxyFeed.h"
+#include "Desktop.h"
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/core_settings_proxy.h"

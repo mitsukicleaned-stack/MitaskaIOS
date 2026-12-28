@@ -7,7 +7,7 @@
 #include "history/history.h"
 #include "lang/translate_provider.h"
 #include "lang/translate_mtproto_provider.h"
-#include "Mitaska/native/Desktop.h"
+#include "Desktop.h"
 #include <QPointer>
 #include <QObject>
 #include <memory>
