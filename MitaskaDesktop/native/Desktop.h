@@ -36,6 +36,11 @@ namespace MitaskaDesktop {
 bool inFocus(quint64 id);
 void receiveText(quint64 id,quint64 peer,qint64 msg,QString title,QString text,qint64 sent,bool outgoing);
 void deleted(quint64 id,quint64 peer,qint64 msg);
+// Read-only view data for an enabled, unlocked personal chat. No cloud IDs
+// are created or reused to display copies.
+struct InlineDeletedCopy { qint64 originalId=0; qint64 sent=0; QString text; };
+QList<InlineDeletedCopy> inlineDeletedCopies(quint64 id,quint64 peer);
+quint64 inlineDeletedRevision(quint64 id,quint64 peer);
 using DraftResult=std::function<void(QString,QString)>; // translated text, diagnostic
 using DraftRequest=std::function<void(QObject*,DraftResult)>;
 using DraftReplace=std::function<bool(QString)>;

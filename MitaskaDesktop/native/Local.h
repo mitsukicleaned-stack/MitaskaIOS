@@ -10,6 +10,7 @@ struct Local final : IArchiveVault, IFocusHost {
     SettingsManager *prefs;
     QString account,unlocked;
     bool ready=false, quiet=false;
+    std::function<void()> onInlineChange;
     FocusService focus{this};
     DeletedMessageArchive removed{this};
     ChatArchiveService archive{this,nullptr};
@@ -72,7 +73,10 @@ struct Local final : IArchiveVault, IFocusHost {
         const auto previous=set.value(c).toBool();
         if(active)set.insert(c,true);else set.remove(c);
         if(!archive.setChatSelected(account,c,name,active,active))return false;
-        if(prefs->set(SettingScope::Account,"archiveOptIn",set).ok())return true;
+        if(prefs->set(SettingScope::Account,"archiveOptIn",set).ok()) {
+            if(onInlineChange)onInlineChange();
+            return true;
+        }
         // Restore archive-side selection if settings could not be stored.
         archive.setChatSelected(account,c,name,previous,previous);
         return false;
@@ -94,7 +98,7 @@ struct Local final : IArchiveVault, IFocusHost {
         auto page=new QWidget;
         auto layout=new QVBoxLayout(page);
         tabs->addTab(page,"Архив");
-        auto notice=new QLabel("Локальные копии новых обычных текстовых сообщений остаются на этом ПК после удаления в Telegram. Защита учётной записью Windows. При экспорте создаётся открытый файл.");
+        auto notice=new QLabel("Локальные копии новых обычных текстов сохраняются на этом ПК. В выбранном личном чате удалённые тексты видны как локальные плашки с исходным временем; это не сообщения Telegram. Защита учётной записью Windows. При экспорте создаётся открытый файл.");
         notice->setWordWrap(true);layout->addWidget(notice);
         auto keep=new QCheckBox("Сохранять новые тексты этого личного чата");
         keep->setChecked(selected(chat));keep->setEnabled(!chat.isEmpty());

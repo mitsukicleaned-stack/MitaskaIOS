@@ -245,6 +245,9 @@ patch('history/view/history_view_list_widget.h',
 ('\tvoid saveState(not_null<ListMemento*> memento);', '''\tvoid saveState(not_null<ListMemento*> memento);
     [[nodiscard]] FullMsgId mitaskaFirstVisibleBookmark(PeerId peer);'''))
 patch('history/view/history_view_list_widget.cpp',
+('\tif (_thanosController) {\n\t\t_thanosController->captureOnRemoval(item);\n\t}','\tif (_thanosController && !(item->isFakeHistoryItem() && item->isLocal())) {\n\t\t_thanosController->captureOnRemoval(item);\n\t}'),
+('\tconst auto notSponsored = ranges::find_if(list, [](\n\t\t\tnot_null<Element*> view) {\n\t\treturn !view->data()->isSponsored();','\tconst auto notSponsored = ranges::find_if(list, [](\n\t\t\tnot_null<Element*> view) {\n        const auto item=view->data();\n\t\treturn !item->isSponsored() && !(item->isFakeHistoryItem() && item->isLocal());'),
+('\tconst auto after = ranges::find_if(\n\t\t_items,\n\t\t[&](not_null<Element*> view) {\n\t\t\tconst auto itemPosition = view->data()->position();\n\t\t\treturn _inverted','    const auto exact = ranges::find_if(_items,[&](not_null<Element*> view) {\n        return view->data()->position()==position;\n    });\n    if(exact!=end(_items))return int(exact-begin(_items));\n\tconst auto after = ranges::find_if(\n\t\t_items,\n\t\t[&](not_null<Element*> view) {\n            if(view->data()->isFakeHistoryItem() && view->data()->isLocal())return false;\n\t\t\tconst auto itemPosition = view->data()->position();\n\t\t\treturn _inverted'),
 ('void ListWidget::saveState(not_null<ListMemento*> memento) {', '''FullMsgId ListWidget::mitaskaFirstVisibleBookmark(PeerId peer) {
     FullMsgId found;
     enumerateItems<EnumItemsDirection::TopToBottom>([&](not_null<Element*> view, int, int) {
@@ -288,13 +291,21 @@ void ComposeControls::mitaskaSetOpen(std::function<void()> callback) {
 }
 Ui::InputField *ComposeControls::fieldForMention() const {'''))
 patch('history/view/history_view_chat_section.h',
+('#pragma once','#pragma once\n#include <QHash>'),
 ('	void resizeEvent(QResizeEvent *e) override;', '''	bool mitaskaOpenPanel();
+    Data::MessagesSlice mitaskaMixDeleted(Data::MessagesSlice slice);
+    void mitaskaClearDeleted();
+    QHash<qint64,FullMsgId> _mitaskaDeletedViews;
+    quint64 _mitaskaDeletedRevision=0;
     void resizeEvent(QResizeEvent *e) override;'''))
 patch('history/view/history_view_chat_section.cpp',
 ('#include "history/view/history_view_chat_section.h"', '''#include "history/view/history_view_chat_section.h"
 #include <QShortcut>
 #include <QTextCursor>
 #include <QPointer>
+#include <QTimer>
+#include <limits>
+#include "Mitaska/native/InlineDeleted.h"
 #include "Mitaska/native/FolderBridge.h"
 #include "Mitaska/native/DraftGuard.h"
 #include "Mitaska/native/TranslationBridge.h"
@@ -313,6 +324,112 @@ patch('history/view/history_view_chat_section.cpp',
     _composeControls->mitaskaSetOpen([=] { mitaskaOpenPanel(); });
 
 	_topBar->deleteSelectionRequest('''),
+('_bottom->setChannelBarVisit(_inner.data());', '''_bottom->setChannelBarVisit(_inner.data());
+    if (_peer->isUser() && !_replies && !_sublist) {
+        _mitaskaDeletedRevision=MitaskaDesktop::inlineDeletedRevision(session().uniqueId(),_peer->id.value);
+        const auto timer=new QTimer(this);
+        QObject::connect(timer,&QTimer::timeout,this,[=] {
+            const auto revision=MitaskaDesktop::inlineDeletedRevision(session().uniqueId(),_peer->id.value);
+            if(revision==_mitaskaDeletedRevision)return;
+            _mitaskaDeletedRevision=revision;
+            if(!revision || Core::App().passcodeLocked())mitaskaClearDeleted();
+            if(_inner)_inner->refreshViewer();
+        });
+        timer->start(1000);
+    }'''),
+('''\t\tsaveHistoryScrollState(state);
+\t}
+\tif (const auto reserved = base::take(_creatingBotTopic).get()) {''','''\t\tsaveHistoryScrollState(state);
+        mitaskaClearDeleted();
+\t}
+\tif (const auto reserved = base::take(_creatingBotTopic).get()) {'''),
+('''\t) | rpl::before_next([=](const Data::MessagesSlice &slice) {
+\t\tmarkLoaded();
+\t\tmaybeUpdateLastKeyboardFromSlice(slice);
+\t});
+}
+
+bool ChatWidget::listAllowsMultiSelect()''', '''\t) | rpl::before_next([=](const Data::MessagesSlice &slice) {
+\t\tmarkLoaded();
+\t\tmaybeUpdateLastKeyboardFromSlice(slice);
+\t}) | rpl::map([=](Data::MessagesSlice slice) {
+        return mitaskaMixDeleted(std::move(slice));
+    });
+}
+
+void ChatWidget::mitaskaClearDeleted() {
+    // These are non-history local service entries, exclusively owned by this
+    // widget. Destroying them never sends a Telegram delete or read request.
+    const auto previous=std::exchange(_mitaskaDeletedViews,{});
+    for (const auto &id:previous) {
+        if(const auto item=session().data().message(id))item->destroy();
+    }
+}
+
+Data::MessagesSlice ChatWidget::mitaskaMixDeleted(Data::MessagesSlice slice) {
+    using namespace MitaskaDesktop;
+    if (!_peer->isUser() || _replies || _sublist || Core::App().passcodeLocked()
+            || !_peer->allowsForwarding()) {
+        mitaskaClearDeleted();
+        return slice;
+    }
+    const auto copies=inlineDeletedCopies(session().uniqueId(),_peer->id.value);
+    _mitaskaDeletedRevision=inlineDeletedRevision(session().uniqueId(),_peer->id.value);
+    if(copies.isEmpty()) {mitaskaClearDeleted(); return slice;}
+    std::vector<InlineLivePosition> live;
+    live.reserve(slice.ids.size());
+    for(const auto &id:slice.ids) {
+        const auto item=session().data().message(id);
+        if(!item) {mitaskaClearDeleted(); return slice;}
+        live.push_back({IsServerMsgId(id.msg)?id.msg.bare:0,item->date()});
+    }
+    std::vector<InlineDeletedPosition> positions;
+    positions.reserve(copies.size());
+    for(const auto &copy:copies)positions.push_back({copy.originalId,copy.sent});
+    const auto placements=placeDeletedCopies(live,positions,slice.skippedBefore==0,slice.skippedAfter==0);
+    std::vector<FullMsgId> mixed;
+    mixed.reserve(slice.ids.size()+placements.size());
+    QHash<qint64,FullMsgId> next;
+    std::size_t row=0;
+    for(std::size_t i=0;i<=slice.ids.size();++i) {
+        while(row<placements.size() && placements[row].before==i) {
+            const auto &copy=copies.at(qsizetype(placements[row++].copy));
+            if(copy.sent>std::numeric_limits<TimeId>::max()
+                    || !IsServerMsgId(MsgId(copy.originalId)))continue;
+            auto localId=_mitaskaDeletedViews.take(copy.originalId);
+            if(!localId || !session().data().message(localId)) {
+                // The native service bubble is deliberately not a regular
+                // HistoryEntry: no server ID, no unread count, reply, forward,
+                // interaction or sync. The original timestamp is in its label.
+                const auto item=_history->makeMessage({
+                    .id=_history->nextNonHistoryEntryId(),
+                    .flags=MessageFlag::FakeHistoryItem | MessageFlag::Local
+                        | MessageFlag::NoForwards | MessageFlag::HideDisplayDate,
+                    .date=TimeId(copy.sent),
+                },PreparedServiceText{TextWithEntities{copy.text,{}}});
+                localId=item->fullId();
+            }
+            next.insert(copy.originalId,localId);
+            mixed.push_back(localId);
+        }
+        if(i<slice.ids.size())mixed.push_back(slice.ids[i]);
+    }
+    // Entries outside the current bounded slice, disabled chat or pruned archive
+    // are not retained in the native view cache.
+    mitaskaClearDeleted();
+    _mitaskaDeletedViews=std::move(next);
+    slice.ids=std::move(mixed);
+    return slice;
+}
+
+bool ChatWidget::listAllowsMultiSelect()'''),
+('void ChatWidget::listMarkReadTill(not_null<HistoryItem*> item) {','''void ChatWidget::listMarkReadTill(not_null<HistoryItem*> item) {
+    if(item->isFakeHistoryItem() && item->isLocal())return;'''),
+('''bool ChatWidget::listElementShownUnread(not_null<const Element*> view) {
+\tconst auto item = view->data();''', '''bool ChatWidget::listElementShownUnread(not_null<const Element*> view) {
+\tconst auto item = view->data();
+    if(item->isFakeHistoryItem() && item->isLocal())return false;'''),
+('\tconst auto scrollTopState = state.scrollTopState();','\tauto scrollTopState = state.scrollTopState();\n    if(scrollTopState.item) {\n        const auto item=session().data().message(scrollTopState.item.fullId);\n        if(item && item->isFakeHistoryItem() && item->isLocal()) {\n            const auto stable=_inner->mitaskaFirstVisibleBookmark(_peer->id);\n            if(const auto real=stable?session().data().message(stable):nullptr) {\n                scrollTopState.item=real->position();scrollTopState.shift=0;\n            } else scrollTopState.item={};\n        }\n    }'),
 ('bool ChatWidget::insertTextAtCursor(const QString &text) {', '''bool ChatWidget::mitaskaOpenPanel() {
     if (!isVisible()) return false;
     const auto view = _id;

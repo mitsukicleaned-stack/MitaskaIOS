@@ -116,6 +116,15 @@ int main(int argc,char **argv) {
     deleted(123,42,2);
     VERIFY(runtime->local.archive.messages("123","42").size()==1);
     VERIFY(runtime->local.removed.deletedMessages("123").size()==1);
+    const auto inlineRows=inlineDeletedCopies(123,42);
+    VERIFY(inlineRows.size()==1 && inlineRows.first().originalId==2 && inlineRows.first().sent==stamp);
+    VERIFY(inlineRows.first().text.contains("saved") && inlineRows.first().text.contains("Удалено"));
+    VERIFY(inlineDeletedCopies(123,43).isEmpty() && inlineDeletedCopies(124,42).isEmpty());
+    const auto beforeInline=inlineDeletedRevision(123,42);
+    VERIFY(runtime->local.selectChat("42","sample",false));
+    VERIFY(inlineDeletedCopies(123,42).isEmpty() && inlineDeletedRevision(123,42)!=beforeInline);
+    VERIFY(runtime->local.selectChat("42","sample",true));
+    VERIFY(inlineDeletedCopies(123,42).size()==1);
     auto bookmarkTags=dialog->findChild<QLineEdit*>("bookmark-tags");
     auto bookmarkSearch=dialog->findChild<QLineEdit*>("bookmark-search");
     auto bookmarkList=dialog->findChild<QListWidget*>("bookmark-list");

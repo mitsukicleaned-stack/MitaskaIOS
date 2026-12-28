@@ -15,6 +15,7 @@
 namespace MitaskaDesktop {
 namespace {
 using namespace Mitaska;
+quint64 inlineEpoch=0;
 struct Runtime : IMitaskaHost {
 #ifdef MITASKA_PANEL_TEST
     Memory storage;
@@ -43,12 +44,17 @@ struct Runtime : IMitaskaHost {
     QString account;
     QPointer<QDialog> panel;
     QJsonObject prefs;
+    quint64 inlineRevision=0;
     bool init(quint64 id) {
         account=QString::number(id);
         if(!registerMitaskaModules(core).ok()||!registerExtensions(core).ok()||
            !registerHistory(core,port).ok()||!core.initialize().ok()||!core.unlockAccount(account).ok()) return false;
         replies.reload();
         navigation.load();
+        inlineRevision=++inlineEpoch;
+        local.onInlineChange=[this]{inlineRevision=++inlineEpoch;};
+        QObject::connect(&local.removed,&DeletedMessageArchive::changed,
+            &local.removed,[this](const QString &){inlineRevision=++inlineEpoch;});
         local.init(account);
         queue.reload(nullptr);
         QObject::connect(&downloadTimer,&QTimer::timeout,&downloadTimer,[this]{if(downloadHost)queue.reconcile(downloadHost.get());});
@@ -557,6 +563,30 @@ void receiveText(quint64 id,quint64 peer,qint64 msg,QString title,QString text,q
     const auto who=outgoing?QStringLiteral("Я"):title;
     l.archive.appendMessage({l.account,c,m,who,text,{},stamp,outgoing,true});
     l.removed.capture({l.account,c,m,outgoing?l.account:c,title,text,{},stamp,QDateTime::currentDateTimeUtc(),true});
+}
+quint64 inlineDeletedRevision(quint64 id,quint64 peer) {
+    const auto runtime=runtimeFor(id);
+    return runtime && runtime->local.selected(QString::number(peer))?runtime->inlineRevision:0;
+}
+QList<InlineDeletedCopy> inlineDeletedCopies(quint64 id,quint64 peer) {
+    QList<InlineDeletedCopy> result;
+    const auto runtime=runtimeFor(id);
+    if(!runtime||!peer)return result;
+    auto &local=runtime->local;
+    const auto chat=QString::number(peer);
+    if(!local.selected(chat)||!local.prepare())return result;
+    for(const auto &record:local.removed.deletedMessages(local.account,chat)) {
+        bool ok=false;
+        const auto originalId=record.messageKey.toLongLong(&ok);
+        if(!ok||originalId<=0||!record.sentAtUtc.isValid()||record.text.isEmpty())continue;
+        const auto sent=record.sentAtUtc.toSecsSinceEpoch();
+        if(sent<=0)continue;
+        const auto author=record.senderKey==local.account?QStringLiteral("Вы"):QStringLiteral("Собеседник");
+        const auto text=QStringLiteral("⌫ Удалено · локальная копия\n%1 · %2\n%3")
+            .arg(author,record.sentAtUtc.toLocalTime().toString(QStringLiteral("dd.MM.yyyy HH:mm")),record.text);
+        result.push_back({originalId,sent,text});
+    }
+    return result;
 }
 void deleted(quint64 id,quint64 peer,qint64 msg) {
     const auto runtime=runtimeFor(id);
