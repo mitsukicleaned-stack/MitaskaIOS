@@ -42,9 +42,16 @@ struct DownloadHost final : IDownloadHost {
     int serial=0, capacity=4;
     bool emptyHandle=false;
     QList<NativeDownload> loaded;
+    QHash<QString,QString> terminal;
+    QStringList startOrder;
     NativeDownloadCapabilities capabilities() const override {return {true,true,true,false,capacity};}
     QList<NativeDownload> activeDownloads(const QString &) override {return loaded;}
-    Result<QString> start(const DownloadRequest &) override {return Result<QString>::success(emptyHandle?QString():QString::number(++serial));}
+    Result<QString> start(const DownloadRequest &request) override {startOrder.append(request.mediaReference);return Result<QString>::success(emptyHandle?QString():QString::number(++serial));}
+    std::optional<Result<void>> completion(const QString &nativeId) override {
+        if(!terminal.contains(nativeId))return std::nullopt;
+        const auto failure=terminal.take(nativeId);
+        return failure.isEmpty()?Result<void>::success():Result<void>::failure(error(ErrorCode::Unavailable,failure));
+    }
     Result<void> pause(const QString &) override {return Result<void>::success();}
     Result<void> resume(const QString &) override {return Result<void>::success();}
     Result<void> cancel(const QString &) override {return Result<void>::success();}
@@ -178,6 +185,27 @@ int main(int argc,char **argv) {
     VERIFY(dm.parallel()==1 && dm.items().isEmpty() && dm.history().size()==1);
 
     downloads.loaded.clear();
+    downloads.capacity=1;
+    dm.reload(&downloads);
+    const auto active=dm.enqueue({"A","peer","active-new","active","file",0},&downloads);
+    const auto waiting=dm.enqueue({"A","peer","waiting-new","waiting","file",0},&downloads);
+    const auto priority=dm.enqueue({"A","peer","priority-new","priority","file",0},&downloads);
+    VERIFY(active.ok() && waiting.ok() && priority.ok());
+    VERIFY(!dm.enqueue({"A","peer","waiting-new","duplicate","file",0},&downloads).ok());
+    VERIFY(dm.pause(waiting.value(),&downloads).ok());
+    VERIFY(dm.setPriority(priority.value(),100,&downloads).ok());
+    downloads.loaded={{dm.items()[0].nativeId,"A","peer","active-new","active","file",false,40,100},
+        {"foreign","B","peer","foreign","foreign","file",false,80,100}};
+    dm.reconcile(&downloads);
+    VERIFY(dm.items().size()==3 && dm.items()[0].ready==40 && dm.items()[0].total==100);
+    downloads.loaded.clear();downloads.terminal.insert(dm.items()[0].nativeId,QString());
+    dm.reconcile(&downloads);
+    VERIFY(dm.items()[0].status==DownloadStatus::Completed && dm.items()[2].status==DownloadStatus::Active);
+    VERIFY(dm.items()[1].status==DownloadStatus::Paused && downloads.startOrder.constLast()=="priority-new");
+    VERIFY(dm.resume(waiting.value(),&downloads).ok() && dm.items()[1].status==DownloadStatus::Pending);
+    downloads.terminal.insert(dm.items()[2].nativeId,"test failure");
+    dm.reconcile(&downloads);
+    VERIFY(dm.items()[2].status==DownloadStatus::Failed && dm.items()[1].status==DownloadStatus::Active);
     downloads.capacity=0;
     dm.reload(&downloads);
     const auto deferred=dm.enqueue({"A","peer","deferred","pending","file",0},&downloads);
@@ -196,6 +224,17 @@ int main(int argc,char **argv) {
     }
     VERIFY(dm.items().size()==2000);
     VERIFY(dm.items().constFirst().id==keep.value() && dm.items().constFirst().status==DownloadStatus::Active);
+
+    // Independently initialized account runtimes must merge device preference keys.
+    Memory sharedDevice;
+    IMitaskaHost hostOne,hostTwo;
+    MitaskaCore firstCore(&sharedDevice,&hostOne),secondCore(&sharedDevice,&hostTwo);
+    VERIFY(firstCore.settings().loadDevice().ok() && secondCore.settings().loadDevice().ok());
+    VERIFY(firstCore.settings().set(SettingScope::Device,"first-key",1).ok());
+    VERIFY(secondCore.settings().set(SettingScope::Device,"second-key",2).ok());
+    VERIFY(firstCore.settings().loadDevice().ok());
+    VERIFY(firstCore.settings().value(SettingScope::Device,"first-key").toInt()==1);
+    VERIFY(firstCore.settings().value(SettingScope::Device,"second-key").toInt()==2);
 
     const auto knownGood=mem.data["mitaska.settings.device.v1"];
     mem.data["mitaska.settings.device.v1"]=R"({"version":999,"values":{"unknown":"new-client"}})";

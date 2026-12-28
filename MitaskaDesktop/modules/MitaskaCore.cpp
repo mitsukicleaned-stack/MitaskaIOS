@@ -150,6 +150,11 @@ Result<void> SettingsManager::set(
         return Result<void>::failure(error(ErrorCode::InvalidArgument, "Empty setting"));
     if (scope == SettingScope::Account && accountId_.isEmpty())
         return Result<void>::failure(error(ErrorCode::State, "No unlocked account"));
+    // Account runtimes share device preferences. Refresh the encrypted blob
+    // before editing one key so a second open panel cannot lose unrelated keys.
+    if(scope==SettingScope::Device) {
+        const auto loaded=loadDevice();if(!loaded.ok())return loaded;
+    }
     auto &target = scope == SettingScope::Device ? device_ : account_;
     const auto previous = target.value(key);
     target.insert(key, newValue);

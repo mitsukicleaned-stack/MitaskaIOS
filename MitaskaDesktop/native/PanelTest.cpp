@@ -3,7 +3,17 @@
 #include "Storage.h"
 #include "PanelShortcut.h"
 #include "DraftGuard.h"
+#include "../modules/DownloadManager.h"
 namespace MitaskaDesktop {
+struct QueueTestHost final:IDownloadHost {
+    NativeDownloadCapabilities capabilities() const override{return {false,false,true,false,1};}
+    QList<NativeDownload> activeDownloads(const QString &)override{return {};}
+    Result<QString> start(const DownloadRequest &request)override{return Result<QString>::success(request.mediaReference);}
+    Result<void> pause(const QString &)override{return Result<void>::failure(error(ErrorCode::Unavailable,"unsupported"));}
+    Result<void> resume(const QString &)override{return Result<void>::failure(error(ErrorCode::Unavailable,"unsupported"));}
+    Result<void> cancel(const QString &)override{return Result<void>::success();}
+    Result<void> setSpeedLimit(int)override{return Result<void>::failure(error(ErrorCode::Unavailable,"unsupported"));}
+};
 struct Memory final : ISettingsStorage {
     inline static QHash<QString,QByteArray> data;
     Result<QByteArray> read(const QString &k) override {
@@ -331,6 +341,15 @@ int main(int argc,char **argv) {
     VERIFY(runtimeFor(124)->activity.history()->events("124","42").isEmpty());
     VERIFY(setAutoTranslationEnabled(123,42,false));
     VERIFY(!autoTranslationEnabled(123,42));
+    attachDownloadHost(123,std::make_shared<QueueTestHost>());
+    VERIFY(enqueueDownload(123,{"123","42","qa-file","synthetic file","file",0,"example.txt"}).isEmpty());
+    VERIFY(!enqueueDownload(124,{"123","42","qa-file","synthetic file","file",0,"example.txt"}).isEmpty());
+    MitaskaDesktop::open(123);
+    auto queuePanel=runtimeFor(123)->panel;
+    VERIFY(queuePanel);
+    const auto queueList=queuePanel->findChild<QListWidget*>("download-queue");
+    VERIFY(queueList && queueList->count()==1);
+    VERIFY(!runtimeFor(124)->downloadHost);
     syncAccounts({});
     return 0;
 }

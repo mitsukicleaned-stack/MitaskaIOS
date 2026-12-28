@@ -11,6 +11,7 @@
 #include "Navigation.h"
 #include "Local.h"
 #include "Storage.h"
+#include "DownloadQueuePanel.h"
 namespace MitaskaDesktop {
 namespace {
 using namespace Mitaska;
@@ -25,7 +26,10 @@ struct Runtime : IMitaskaHost {
     QuickReplyService replies{&core.settings()};
     Navigation navigation{&core.settings()};
     Local local{&storage,&core.settings()};
-    std::function<void()> translate,downloads;
+    DownloadManagerService queue{&core.settings()};
+    std::shared_ptr<IDownloadHost> downloadHost;
+    QTimer downloadTimer;
+    std::function<void()> translate,downloads,openNativeAppearance;
     std::function<bool(bool)> applyAutoTranslation;
     DraftRequest requestDraft;
     DraftReplace replaceDraft;
@@ -42,6 +46,9 @@ struct Runtime : IMitaskaHost {
         replies.reload();
         navigation.load();
         local.init(account);
+        queue.reload(nullptr);
+        QObject::connect(&downloadTimer,&QTimer::timeout,&downloadTimer,[this]{if(downloadHost)queue.reconcile(downloadHost.get());});
+        downloadTimer.start(1000);
         prefs=core.settings().value(SettingScope::Account,"nativeChats").toObject();
         activity.setActive(true);
         recording.setActive(true);
@@ -339,7 +346,7 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert,bool conte
         });
     }
     if (!context && !insert) r.navigation.jump={};
-    r.navigation.attach(d,tabs,layout);
+    r.navigation.attach(d,tabs,layout,r.openNativeAppearance);
     r.local.attach(tabs,peer?QString::number(peer):QString(),r.navigation.current.title);
     if(context && r.applyAutoTranslation && !r.navigation.current.peerId.isEmpty()) {
         const auto chat=r.navigation.current.peerId.toULongLong();
@@ -409,6 +416,7 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert,bool conte
             QObject::connect(downloads,&QPushButton::clicked,d,[d,fn=r.downloads]{d->close();fn();});
         }
     }
+    if(r.downloadHost)attachDownloadQueue(tabs,&r.queue,r.downloadHost.get());
     r.navigation.attachPalette(d,tabs,layout);
     d->show();
 }
@@ -457,6 +465,24 @@ void tools(quint64 id,std::function<void()> translate,std::function<void()> down
     runtime->applyAutoTranslation=std::move(applyAutoTranslation);
     runtime->requestDraft=std::move(requestDraft);
     runtime->replaceDraft=std::move(replaceDraft);
+}
+void setAppearanceHost(quint64 id,std::function<void()> openNativeSettings) {
+    if(const auto runtime=runtimeFor(id);runtime && !runtime->panel)runtime->openNativeAppearance=std::move(openNativeSettings);
+}
+void attachDownloadHost(quint64 id,std::shared_ptr<IDownloadHost> host) {
+    const auto runtime=runtimeFor(id);
+    if(!runtime || !host || runtime->downloadHost)return;
+    runtime->downloadHost=std::move(host);
+    runtime->queue.reload(runtime->downloadHost.get());
+}
+QString enqueueDownload(quint64 id,const DownloadRequest &request) {
+    const auto runtime=runtimeFor(id);
+    if(!runtime || !runtime->downloadHost)return QStringLiteral("Очередь недоступна");
+    runtime->queue.reconcile(runtime->downloadHost.get());
+    const auto queued=runtime->queue.enqueue(request,runtime->downloadHost.get());
+    if(!queued.ok())return queued.error().message;
+    for(const auto &item:runtime->queue.items())if(item.id==queued.value() && item.status==DownloadStatus::Failed)return item.error;
+    return {};
 }
 bool autoTranslationEnabled(quint64 id,quint64 peer) {
     const auto runtime=runtimeFor(id);

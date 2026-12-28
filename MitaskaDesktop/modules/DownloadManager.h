@@ -1,6 +1,7 @@
 #pragma once
 #include "MitaskaCore.h"
 #include <QList>
+#include <optional>
 
 namespace Mitaska {
 
@@ -13,6 +14,7 @@ struct DownloadRequest {
     QString displayName;
     QString mediaType;
     int priority = 0;
+    QString destinationPath; // in-memory only, picked explicitly by the user
 };
 
 struct DownloadItem {
@@ -22,6 +24,8 @@ struct DownloadItem {
     QString nativeId;
     QString error;
     qint64 createdAt = 0;
+    qint64 ready = 0;
+    qint64 total = 0;
 };
 
 struct NativeDownload {
@@ -32,6 +36,8 @@ struct NativeDownload {
     QString displayName;
     QString mediaType;
     bool paused = false;
+    qint64 ready = 0;
+    qint64 total = 0;
 };
 
 struct NativeDownloadCapabilities {
@@ -52,6 +58,8 @@ public:
     virtual Result<void> resume(const QString &nativeId) = 0;
     virtual Result<void> cancel(const QString &nativeId) = 0;
     virtual Result<void> setSpeedLimit(int kibPerSecond) = 0;
+    // nullopt: still running or no terminal evidence available.
+    virtual std::optional<Result<void>> completion(const QString &nativeId) { Q_UNUSED(nativeId); return std::nullopt; }
 };
 
 class DownloadManagerService {
@@ -67,7 +75,9 @@ public:
     void clearHistory();
     QList<DownloadItem> items() const;
     QList<DownloadItem> history() const;
-    Result<void> setParallel(int value);
+    Result<void> setParallel(int value, IDownloadHost *host=nullptr);
+    Result<void> setPriority(const QString &id,int priority,IDownloadHost *host);
+    void reconcile(IDownloadHost *host);
     int parallel() const;
 
 private:

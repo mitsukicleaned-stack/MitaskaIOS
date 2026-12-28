@@ -107,7 +107,7 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
     }
     Result<void> commitPreview(const AppearanceProfile &p) override { return showPreview(p); }
     void cancelPreview() override { if(panel) showPreview(look.current()); }
-    void attach(QDialog *d,QTabWidget *tabs,QVBoxLayout *) {
+    void attach(QDialog *d,QTabWidget *tabs,QVBoxLayout *,std::function<void()> openNativeAppearance={}) {
         panel=d;
         if(AppearanceService::validate(look.current()).ok()) showPreview(look.current());
         if(jump) {
@@ -210,6 +210,11 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
         auto style=new QWidget;
         auto form=new QFormLayout(style);
         tabs->addTab(style,"Вид панели");
+        if(openNativeAppearance) {
+            auto native=new QPushButton("Темы и оформление всего Telegram");
+            form->addRow(native);
+            QObject::connect(native,&QPushButton::clicked,d,[d,fn=std::move(openNativeAppearance)]{d->close();fn();});
+        }
         auto scheme=new QComboBox;
         for (auto pair:{qMakePair(QString("Системная"),QString("system")),
                 qMakePair(QString("Светлая"),QString("light")),

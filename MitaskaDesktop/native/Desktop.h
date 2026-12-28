@@ -3,6 +3,8 @@
 #include <QList>
 #include <functional>
 #include <optional>
+#include <memory>
+namespace Mitaska { class IDownloadHost; struct DownloadRequest; }
 class QObject;
 namespace MitaskaDesktop {
 enum class Action { Typing, Voice, Round, Video, Upload, Cancel, Incoming, VoiceReceived, RoundReceived, VideoReceived, MediaReceived };
@@ -37,6 +39,9 @@ using DraftRequest=std::function<void(QObject*,DraftResult)>;
 using DraftReplace=std::function<bool(QString)>;
 void tools(quint64 id,std::function<void()> translate,std::function<void()> downloads,
     std::function<bool(bool)> applyAutoTranslation={},DraftRequest requestDraft={},DraftReplace replaceDraft={});
+void setAppearanceHost(quint64 id,std::function<void()> openNativeSettings);
+void attachDownloadHost(quint64 id,std::shared_ptr<Mitaska::IDownloadHost> host);
+QString enqueueDownload(quint64 id,const Mitaska::DownloadRequest &request);
 bool autoTranslationEnabled(quint64 id,quint64 peer);
 bool setAutoTranslationEnabled(quint64 id,quint64 peer,bool enabled);
 }

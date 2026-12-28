@@ -39,9 +39,14 @@ patch('main/main_account.cpp',
     MitaskaDesktop::forgetAccount(_session->uniqueId());
     _sessionValue = nullptr;'''))
 patch('settings/sections/settings_main.cpp',
+('#include "settings/sections/settings_main.h"','#include "settings/sections/settings_main.h"\n#include "Mitaska/native/DownloadBridge.h"'),
 ('\t\tBuildSectionButtons(builder);','''BuildSectionButtons(builder);
         AddButtonWithIcon(container, rpl::single(QStringLiteral("Mitaska")),
             st::settingsButton, { &st::menuIconManage })->setClickedCallback([=] {
+                MitaskaDesktop::ensureDownloadHost(controller->session());
+                MitaskaDesktop::setAppearanceHost(controller->session().uniqueId(),[weak=base::make_weak(controller)] {
+                    if(const auto current=weak.get())current->showSettings(Settings::ChatId());
+                });
                 MitaskaDesktop::open(controller->session().uniqueId());
             });'''))
 patch('history/history_widget.h',
@@ -64,6 +69,8 @@ patch('history/history_widget.cpp',
 #include "Mitaska/native/FolderBridge.h"
 #include "Mitaska/native/DraftGuard.h"
 #include "Mitaska/native/TranslationBridge.h"
+#include "Mitaska/native/DownloadBridge.h"
+#include "settings/sections/settings_chat.h"
 #include "boxes/translate_box.h"
 #include "info/info_memento.h"
 #include "info/downloads/info_downloads_widget.h"'''),
@@ -135,6 +142,10 @@ patch('history/history_widget.cpp',
             if(weak->isVisible() && !weak->_draftHeldWithoutField
                 && guard.matches(weak->_field->textCursor())) weak->insertTextAtCursor(text);
         };
+    MitaskaDesktop::ensureDownloadHost(session());
+    MitaskaDesktop::setAppearanceHost(session().uniqueId(),[weak=base::make_weak(controller())] {
+        if(const auto current=weak.get())current->showSettings(Settings::ChatId());
+    });
     MitaskaDesktop::refreshSmartFolders(session(),peerId.value,canInsert
         ? std::optional<bool>(!_field->getTextWithTags().text.trimmed().isEmpty()) : std::nullopt);
     MitaskaDesktop::open(session().uniqueId(), _peer->isUser()?peerId.value:0,
@@ -216,6 +227,8 @@ patch('history/view/history_view_chat_section.cpp',
 #include "Mitaska/native/FolderBridge.h"
 #include "Mitaska/native/DraftGuard.h"
 #include "Mitaska/native/TranslationBridge.h"
+#include "Mitaska/native/DownloadBridge.h"
+#include "settings/sections/settings_chat.h"
 #include "boxes/translate_box.h"
 #include "info/info_memento.h"
 #include "info/downloads/info_downloads_widget.h"'''),
@@ -283,6 +296,10 @@ patch('history/view/history_view_chat_section.cpp',
     if (field) insert=[weak=QPointer<ChatWidget>(this),currentField](QString text) {
         if (weak && currentField()) weak->insertTextAtCursor(text);
     };
+    MitaskaDesktop::ensureDownloadHost(session());
+    MitaskaDesktop::setAppearanceHost(session().uniqueId(),[weak=base::make_weak(controller())] {
+        if(const auto current=weak.get())current->showSettings(Settings::ChatId());
+    });
     MitaskaDesktop::refreshSmartFolders(session(),peerId.value,field
         ? std::optional<bool>(!field->getTextWithTags().text.trimmed().isEmpty()) : std::nullopt);
     MitaskaDesktop::open(session().uniqueId(),_peer->isUser()?peerId.value:0,
@@ -330,6 +347,15 @@ patch('history/view/history_view_translate_tracker.cpp',
     // The bridge keeps all native session/peer eligibility checks.
     MitaskaDesktop::refreshAutoTranslation(_history,MitaskaDesktop::autoTranslationEnabled(
         _history->session().uniqueId(),_history->peer->id.value) && _provider->supportsMessageId());'''))
+patch('history/view/media/history_view_save_document_action.cpp',
+('#include "history/view/media/history_view_save_document_action.h"','''#include "history/view/media/history_view_save_document_action.h"
+#include "Mitaska/native/DownloadBridge.h"'''),
+('const auto contextId = item->fullId();','''const auto contextId = item->fullId();
+    if(MitaskaDesktop::downloadableDocument(item.get())) {
+        addAction(QStringLiteral("Загрузить через Mitaska"),[weak=base::make_weak(controller),contextId] {
+            if(const auto current=weak.get())MitaskaDesktop::queueDocumentDownload(current->session(),contextId);
+        },&st::menuIconDownload);
+    }'''))
 patch('window/main_window.cpp',
 ('const auto title = user.isEmpty() ? u"Telegram"_q : user;',
  'const auto title = user.isEmpty() ? u"Mitaska"_q : user;'),
