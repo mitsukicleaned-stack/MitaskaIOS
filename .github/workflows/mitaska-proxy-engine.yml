@@ -1,0 +1,45 @@
+name: Mitaska Proxy Engine
+
+concurrency:
+  group: mitaska-proxy-engine-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [ "feature/mitaska-proxy-engine" ]
+    paths:
+      - "MitaskaProxyEngine/**"
+      - "MitaskaNetwork/**"
+      - "submodules/TelegramCore/Sources/Settings/MitaskaProxyCandidate.swift"
+      - "submodules/TelegramCore/Tests/MitaskaProxyCandidateTests.swift"
+      - ".github/workflows/mitaska-proxy-engine.yml"
+  pull_request:
+    paths:
+      - "MitaskaProxyEngine/**"
+      - "MitaskaNetwork/**"
+      - "submodules/TelegramCore/Sources/Settings/MitaskaProxyCandidate.swift"
+      - "submodules/TelegramCore/Tests/MitaskaProxyCandidateTests.swift"
+      - ".github/workflows/mitaska-proxy-engine.yml"
+
+jobs:
+  package-tests:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run standalone engine tests
+        run: swift test --package-path MitaskaProxyEngine
+
+  backend-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        run: pip install -r MitaskaNetwork/requirements.txt
+      - name: Compile backend
+        run: python -m compileall -q MitaskaNetwork/app
+      - name: Run backend unit tests
+        working-directory: MitaskaNetwork
+        run: python -m unittest discover -s tests -v

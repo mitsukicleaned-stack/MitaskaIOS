@@ -1,0 +1,41 @@
+name: Mitaska Offline Test APK
+on:
+  push:
+    branches: ["feature/mitaska-proxy-engine"]
+    paths:
+      - "MitaskaAndroid/test-stand/**"
+      - "MitaskaAndroid/core/**"
+      - ".github/workflows/mitaska-test-stand.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mitaska-test-apk-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: MitaskaAndroid
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Run production core unit tests and build offline debug APK
+        run: gradle --no-daemon -p MitaskaAndroid/test-stand :core:test :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mitaska-Connect-Test-APK
+          path: MitaskaAndroid/test-stand/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,58 @@
+name: Mitaska integrated portable
+on:
+  push:
+    branches: [feature/mitaska-proxy-engine]
+    paths: ['.github/workflows/mitaska-portable-native.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  portable:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: MitaskaDesktop/portable
+      - name: Validate pinned native artifact
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/mitsukicleaned-stack/MitaskaIOS/actions/artifacts/17862283108/zip > source.zip
+          if ((Get-FileHash source.zip).Hash -ne "db2948c41044c2aae88cdc9531ab7c75a61167f945bfc82ea15fe0423ab78c2d") { throw 'Bad download' }
+          Expand-Archive source.zip -DestinationPath package
+          Rename-Item package/Mitaska.exe Mitaska.bin
+          $digest=(Get-FileHash package/Mitaska.bin).Hash
+          (Get-Content MitaskaDesktop/portable/Setup.cs -Raw).Replace("EXE_DIGEST",$digest) | Set-Content Setup.cs -Encoding utf8BOM
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /platform:x64 /optimize+ /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Windows.Forms.dll /out:package\Setup.exe Setup.cs
+          if ($LASTEXITCODE) { throw 'Failed to compile setup' }
+      - name: Test with synthetic credentials and a clean profile
+        shell: pwsh
+        run: |
+          cd package
+          '{"id":98765432,"hash":"00112233445566778899aabbccddeeff"}' | Set-Content client.json
+          .\Setup.exe --self-test
+          if ($LASTEXITCODE) { throw 'Template verification failed' }
+          $p=Start-Process .\Mitaska.exe -PassThru
+          try {
+            for ($i=0;$i -lt 50;$i++) {
+              Start-Sleep -Seconds 1
+              $p.Refresh()
+              if ($p.HasExited) { throw "Exited $($p.ExitCode)" }
+              if ($p.MainWindowHandle -ne 0) { break }
+            }
+            if (!$p.MainWindowHandle -or !$p.Responding) { throw 'No responsive window' }
+            Write-Host "Window: $($p.MainWindowTitle)"
+          } finally {
+            if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() }
+          }
+          Remove-Item client.json,Mitaska.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mitaska-Desktop-x64
+          path: |
+            package/Setup.exe
+            package/Mitaska.bin
+          retention-days: 30

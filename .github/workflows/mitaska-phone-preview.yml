@@ -1,0 +1,104 @@
+name: Mitaska Android phone preview
+on:
+  push:
+    branches: ["feature/mitaska-proxy-engine"]
+    paths:
+      - ".github/workflows/mitaska-phone-preview.yml"
+      - "MitaskaAndroid/telegram-integration/**"
+      - "MitaskaAndroid/core/**"
+      - "MitaskaAndroid/test-stand/app/src/main/java/com/mitaska/teststand/MainActivity.kt"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: mitaska-phone-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  phone-preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: MitaskaAndroid
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Test and package production Kotlin core
+        run: gradle --no-daemon -p MitaskaAndroid :core:test :core:jar
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Telegram-Android
+          ref: 4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7
+          path: telegram-android
+          submodules: recursive
+          persist-credentials: false
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018 cmake;3.22.1'
+      - name: Prepare the pinned client with Mitaska code
+        run: |
+          python3 MitaskaAndroid/telegram-integration/prepare_upstream.py telegram-android MitaskaAndroid/core/build/libs/core.jar
+          python3 MitaskaAndroid/telegram-integration/configure_phone_build.py telegram-android MitaskaAndroid/test-stand/app/src/main/java/com/mitaska/teststand/MainActivity.kt
+          test "$(cat telegram-android/mitaska-build-mode.txt)" = offline-preview
+          keytool -genkeypair -noprompt -storetype JKS -keyalg RSA -keysize 2048 -validity 3650 -alias androidkey -storepass android -keypass android -dname "CN=Mitaska Internal Debug" -keystore telegram-android/TMessagesProj/config/mitaska-debug.keystore
+      - name: Verify upstream ARM64 precompiled dependencies
+        id: prebuild
+        working-directory: telegram-android/TMessagesProj/jni/prebuild
+        run: |
+          missing=false
+          for lib in avutil avformat avcodec swresample swscale crypto ssl vpx dav1d opus tde2e tdutils tgrust sqlite; do
+            test -s "lib/arm64-v8a/lib${lib}.a" || missing=true
+          done
+          echo "missing=$missing" >> "$GITHUB_OUTPUT"
+          df -h .
+      - name: Build missing pinned native archives
+        if: steps.prebuild.outputs.missing == 'true'
+        working-directory: telegram-android/TMessagesProj/jni/prebuild
+        env:
+          ABIS: arm64-v8a
+          JOBS: "4"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nasm yasm meson ninja-build pkg-config
+          bash ./build_all.sh
+      - name: Assemble real Android client with ARM64 native libraries
+        working-directory: telegram-android
+        run: bash ./gradlew --no-daemon --max-workers=2 :TMessagesProj_AppStandalone:assembleAfatDebug
+      - name: Verify package identity, signature, native ABI and offline permission
+        run: |
+          mkdir -p phone-artifact
+          mapfile -t APK < <(find telegram-android/TMessagesProj_AppStandalone/build/outputs -name '*.apk' -type f)
+          test "${#APK[@]}" -eq 1
+          cp "${APK[0]}" phone-artifact/Mitaska-Preview-arm64-debug.apk
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify --verbose phone-artifact/Mitaska-Preview-arm64-debug.apk
+          "$tools/aapt" dump badging phone-artifact/Mitaska-Preview-arm64-debug.apk > phone-artifact/badging.txt
+          grep -F "package: name='com.mitaska.client.web'" phone-artifact/badging.txt
+          grep -F "launchable-activity: name='org.telegram.messenger.mitaska.MitaskaPhoneEntry'" phone-artifact/badging.txt
+          "$tools/aapt" dump permissions phone-artifact/Mitaska-Preview-arm64-debug.apk > phone-artifact/permissions.txt
+          if grep -F 'android.permission.INTERNET' phone-artifact/permissions.txt; then
+            echo "Unexpected INTERNET permission in preview" >&2; exit 1
+          fi
+          python3 - <<'PY'
+          from zipfile import ZipFile
+          with ZipFile("phone-artifact/Mitaska-Preview-arm64-debug.apk") as z:
+              libs = [n for n in z.namelist() if n.startswith("lib/arm64-v8a/")]
+              assert any("libtmessages" in n for n in libs), libs
+              assert any("libtwidget" in n for n in libs), libs
+          PY
+          (cd phone-artifact && sha256sum Mitaska-Preview-arm64-debug.apk > SHA256SUMS)
+          cp telegram-android/mitaska-build-mode.txt phone-artifact/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mitaska-Preview-ARM64
+          path: phone-artifact/
+          if-no-files-found: error
+          retention-days: 7
