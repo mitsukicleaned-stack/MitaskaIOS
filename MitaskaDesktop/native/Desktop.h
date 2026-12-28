@@ -40,7 +40,8 @@ using DraftResult=std::function<void(QString,QString)>; // translated text, diag
 using DraftRequest=std::function<void(QObject*,DraftResult)>;
 using DraftReplace=std::function<bool(QString)>;
 void tools(quint64 id,std::function<void()> translate,std::function<void()> downloads,
-    std::function<bool(bool)> applyAutoTranslation={},DraftRequest requestDraft={},DraftReplace replaceDraft={});
+    std::function<bool(bool)> applyAutoTranslation={},DraftRequest requestDraft={},DraftReplace replaceDraft={},
+    std::function<void()> chooseTranslationLanguage={});
 struct ConnectStatus {bool enabled=false;QString detail;int managed=0,total=0;qint64 lastSuccess=0;};
 void connectTools(quint64 id,std::function<ConnectStatus()> status,
     std::function<bool(bool)> enable,std::function<void()> refresh);

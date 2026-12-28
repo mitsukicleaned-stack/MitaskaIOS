@@ -3,8 +3,7 @@
 
 namespace Mitaska {
 
-SmartFolderService::SmartFolderService(SettingsManager *settings) {
-    Q_UNUSED(settings)
+SmartFolderService::SmartFolderService(SettingsManager *settings):settings_(settings) {
     folders_ = {
         {"builtin.unread", "Unread", {}, true, false, false, false, true, true, true},
         {"builtin.private", "Private", {ChatKind::Private}, false, false, false, false, true, true, true},
@@ -18,7 +17,8 @@ SmartFolderService::SmartFolderService(SettingsManager *settings) {
 }
 
 void SmartFolderService::reset(const QString &accountId, const QList<ChatSnapshot> &chats) {
-    chats_.clear(); active_ = accountId;
+    chats_.clear();
+    if(active_!=accountId) {active_=accountId;loadFolders();}
     for (const auto &chat : chats) upsert(chat);
 }
 
@@ -64,14 +64,69 @@ int SmartFolderService::count(const QString &folderId) const {
     return visibleChats(folderId).size();
 }
 
+namespace {
+bool validCustomFolder(const SmartFolder &folder) {
+    if(!folder.id.startsWith("custom.") || folder.id.size()>80 || folder.title.trimmed().isEmpty() || folder.title.size()>80)return false;
+    for(const auto kind:folder.kinds)if(int(kind)<int(ChatKind::Private)||int(kind)>int(ChatKind::Bot))return false;
+    return true;
+}
+}
+bool SmartFolderService::activeAccount()const {
+    return settings_ && !active_.isEmpty() && settings_->accountId()==active_;
+}
+void SmartFolderService::loadFolders() {
+    folders_.removeIf([](const auto &folder){return folder.id.startsWith("custom.");});
+    if(!activeAccount())return;
+    const auto stored=settings_->value(SettingScope::Account,"smartFolders").toArray();
+    for(const auto &value:stored) {
+        if(folders_.size()>=58)break;
+        const auto o=value.toObject();
+        SmartFolder f{o.value("id").toString(),o.value("title").toString(),{},
+            o.value("unread").toBool(),o.value("mentions").toBool(),o.value("drafts").toBool(),o.value("unreadReplies").toBool(),
+            o.value("includeArchived").toBool(true),o.value("includeMuted").toBool(true),o.value("includePinned").toBool(true)};
+        bool invalid=false;
+        for(const auto &kind:o.value("kinds").toArray()) {
+            const auto code=kind.toInt(-1);if(code<0 || code>3){invalid=true;break;}f.kinds.insert(static_cast<ChatKind>(code));
+        }
+        if(invalid || !validCustomFolder(f) || std::any_of(folders_.begin(),folders_.end(),[&](const auto &x){return x.id==f.id;}))continue;
+        folders_.append(std::move(f));
+    }
+}
+void SmartFolderService::reload() {
+    active_=settings_?settings_->accountId():QString();chats_.clear();loadFolders();
+}
+Result<void> SmartFolderService::saveFolders() {
+    if(!activeAccount())return Result<void>::failure(error(ErrorCode::Permission,"No active account"));
+    QJsonArray stored;
+    for(const auto &f:folders_)if(f.id.startsWith("custom.")) {
+        QJsonArray kinds;for(const auto kind:f.kinds)kinds.append(int(kind));
+        stored.append(QJsonObject{{"id",f.id},{"title",f.title},{"kinds",kinds},
+            {"unread",f.unread},{"mentions",f.mentions},{"drafts",f.drafts},{"unreadReplies",f.unreadReplies},
+            {"includeArchived",f.includeArchived},{"includeMuted",f.includeMuted},{"includePinned",f.includePinned}});
+    }
+    return settings_->set(SettingScope::Account,"smartFolders",stored);
+}
 Result<void> SmartFolderService::addFolder(const SmartFolder &folder) {
-    if (folder.id.isEmpty() || folder.title.trimmed().isEmpty() || folders_.size() >= 58)
-        return Result<void>::failure(error(ErrorCode::InvalidArgument, "Invalid folder"));
-    for (const auto &current : folders_)
-        if (current.id == folder.id)
-            return Result<void>::failure(error(ErrorCode::AlreadyExists, folder.id));
+    if(!activeAccount())return Result<void>::failure(error(ErrorCode::Permission,"No active account"));
+    if(!validCustomFolder(folder) || folders_.size()>=58)
+        return Result<void>::failure(error(ErrorCode::InvalidArgument,"Invalid folder"));
+    for(const auto &current:folders_)if(current.id==folder.id)return Result<void>::failure(error(ErrorCode::AlreadyExists,folder.id));
     folders_.append(folder);
-    return Result<void>::success();
+    auto saved=saveFolders();if(!saved.ok())folders_.removeLast();return saved;
+}
+Result<void> SmartFolderService::updateFolder(const SmartFolder &folder) {
+    if(!activeAccount() || !validCustomFolder(folder))return Result<void>::failure(error(ErrorCode::Permission,"Invalid custom folder"));
+    for(auto &current:folders_)if(current.id==folder.id) {
+        const auto previous=current;current=folder;auto saved=saveFolders();if(!saved.ok())current=previous;return saved;
+    }
+    return Result<void>::failure(error(ErrorCode::NotFound,folder.id));
+}
+Result<void> SmartFolderService::removeFolder(const QString &id) {
+    if(!activeAccount() || !id.startsWith("custom."))return Result<void>::failure(error(ErrorCode::Permission,"Built-in folders cannot be removed"));
+    for(qsizetype i=0;i<folders_.size();++i)if(folders_[i].id==id) {
+        const auto previous=folders_.takeAt(i);auto saved=saveFolders();if(!saved.ok())folders_.insert(i,previous);return saved;
+    }
+    return Result<void>::failure(error(ErrorCode::NotFound,id));
 }
 
 SmartFolderListModel::SmartFolderListModel(SmartFolderService *service, QObject *parent)
@@ -109,7 +164,7 @@ Result<void> SmartFoldersModule::initialize(const ModuleContext &context) {
     return Result<void>::success();
 }
 Result<void> SmartFoldersModule::start() { return Result<void>::success(); }
-void SmartFoldersModule::stop() {}
-void SmartFoldersModule::sessionChanged() { if(service_) service_->reset({}, {}); }
+void SmartFoldersModule::stop() {if(service_)service_->reset({},{});}
+void SmartFoldersModule::sessionChanged() { if(service_) service_->reload(); }
 
 } // namespace Mitaska

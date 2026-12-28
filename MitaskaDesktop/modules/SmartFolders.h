@@ -52,9 +52,16 @@ public:
     QList<ChatSnapshot> visibleChats(const QString &folderId) const;
     int count(const QString &folderId) const;
     Result<void> addFolder(const SmartFolder &folder);
+    Result<void> updateFolder(const SmartFolder &folder);
+    Result<void> removeFolder(const QString &id);
+    void reload();
 
 private:
     bool matches(const SmartFolder &folder, const ChatSnapshot &chat) const;
+    void loadFolders();
+    Result<void> saveFolders();
+    bool activeAccount() const;
+    SettingsManager *settings_;
     QList<SmartFolder> folders_;
     QString active_;
     QHash<QString, ChatSnapshot> chats_;

@@ -146,6 +146,17 @@ int main(int argc,char **argv) {
     VERIFY(click("Применить к панели"));
     VERIFY(runtime->navigation.look.current().scheme=="dark" && runtime->navigation.look.current().density==12);
     VERIFY(runtime->navigation.folders.count("builtin.private")==1);
+    VERIFY(click("Новая папка"));
+    auto customName=dialog->findChild<QLineEdit*>("smart-folder-name");
+    VERIFY(customName);customName->setText("QA folder");
+    auto folderButtons=dialog->findChild<QDialogButtonBox*>();
+    VERIFY(folderButtons && folderButtons->button(QDialogButtonBox::Save));
+    folderButtons->button(QDialogButtonBox::Save)->click();
+    QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+    auto folderSelector=dialog->findChild<QComboBox*>("smart-folder-selector");
+    VERIFY(folderSelector && folderSelector->currentText().startsWith("QA folder"));
+    const auto customFolderId=folderSelector->currentData().toString();
+    VERIFY(customFolderId.startsWith("custom.") && runtime->navigation.folders.count(customFolderId)==3);
     auto boxes=dialog->findChildren<QCheckBox*>();
     VERIFY(boxes.size()==3);
     for(auto box:boxes) VERIFY(!box->isChecked());
@@ -207,6 +218,8 @@ int main(int argc,char **argv) {
     syncAccounts({123});
     runtime=runtimeFor(123);
     VERIFY(runtime && runtime->replies.search("").size()==1);
+    VERIFY(runtime->navigation.folders.folders().size()==9);
+    VERIFY(runtime->navigation.folders.removeFolder(customFolderId).ok());
     VERIFY(runtime->navigation.look.current().scheme=="dark" && runtime->navigation.look.current().density==12);
     VERIFY(runtime->local.archive.messages("123","42").size()==1);
     VERIFY(!inFocus(123));

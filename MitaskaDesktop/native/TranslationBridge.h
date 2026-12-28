@@ -12,8 +12,19 @@
 #include <QObject>
 #include <memory>
 #include "main/main_session.h"
+#include "window/window_session_controller.h"
 
 namespace MitaskaDesktop {
+inline void chooseTranslationTarget(Window::SessionController &controller) {
+    if(Core::App().passcodeLocked())return;
+    auto target=Core::App().settings().translateTo();
+    if(!target)target=Ui::DefaultTranslateTo({});
+    controller.show(Ui::ChooseTranslateToBox(target,[](LanguageId id){
+        if(!id || Core::App().passcodeLocked())return;
+        Core::App().settings().setTranslateTo(id);
+        Core::App().saveSettingsDelayed();
+    }));
+}
 inline bool refreshAutoTranslation(History *history,bool enabled) {
     if (!history) return false;
     const auto peer=history->peer;

@@ -193,23 +193,84 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
                     fill();
                 }
             });
-            auto folder=new QComboBox;v->addWidget(folder);
-            folder->addItem("Личные","builtin.private");
-            folder->addItem("Непрочитанные","builtin.unread");
-            folder->addItem("Упоминания","builtin.mentions");
-            folder->addItem("Черновики","builtin.drafts");
-            folder->addItem("Группы","builtin.groups");
-            folder->addItem("Каналы","builtin.channels");
-            folder->addItem("Боты","builtin.bots");
-            auto chats=new QListWidget;v->addWidget(chats);
-            auto update=[this,folder,chats]{
+            auto folder=new QComboBox;folder->setObjectName("smart-folder-selector");v->addWidget(folder);
+            auto chats=new QListWidget;chats->setObjectName("smart-folder-chats");v->addWidget(chats);
+            auto actions=new QHBoxLayout;v->addLayout(actions);
+            auto createFolder=new QPushButton("Новая папка");auto editFolder=new QPushButton("Изменить папку");auto removeFolder=new QPushButton("Удалить папку");
+            for(auto b:{createFolder,editFolder,removeFolder})actions->addWidget(b);
+            const auto translated=[](const SmartFolder &f){
+                const QHash<QString,QString> labels={{"builtin.private","Личные"},{"builtin.unread","Непрочитанные"},
+                    {"builtin.mentions","Упоминания"},{"builtin.drafts","Черновики"},{"builtin.groups","Группы"},
+                    {"builtin.channels","Каналы"},{"builtin.bots","Боты"}};
+                return labels.value(f.id,f.title);
+            };
+            auto update=[=,this]{
                 chats->clear();
                 for(auto &chat:folders.visibleChats(folder->currentData().toString())){
                     auto item=new QListWidgetItem(chat.title,chats);
                     item->setData(Qt::UserRole,chat.peerId);
                 }
+                const bool custom=folder->currentData().toString().startsWith("custom.");
+                editFolder->setEnabled(custom);removeFolder->setEnabled(custom);
             };
-            QObject::connect(folder,&QComboBox::currentIndexChanged,d,update);update();
+            auto fillFolders=[=,this](QString select){
+                if(select.isEmpty())select=folder->currentData().toString();
+                const QSignalBlocker blocker(folder);folder->clear();
+                for(const auto &f:folders.folders()) {
+                    if(f.id=="builtin.unread-replies")continue; // upstream chat-list snapshot has no separate reply count
+                    folder->addItem(translated(f)+QStringLiteral(" (%1)").arg(folders.count(f.id)),f.id);
+                }
+                folder->setCurrentIndex(qMax(0,folder->findData(select.isEmpty()?QStringLiteral("builtin.private"):select)));
+                update();
+            };
+            QObject::connect(folder,&QComboBox::currentIndexChanged,d,update);fillFolders("builtin.private");
+            auto selectedFolder=[=,this]()->std::optional<SmartFolder>{
+                const auto id=folder->currentData().toString();
+                for(const auto &f:folders.folders())if(f.id==id && f.id.startsWith("custom."))return f;
+                return std::nullopt;
+            };
+            const auto editor=[=,this](std::optional<SmartFolder> previous){
+                auto dialog=new QDialog(d);dialog->setAttribute(Qt::WA_DeleteOnClose);
+                dialog->setWindowTitle(previous?"Изменить умную папку":"Новая умная папка");
+                auto form=new QFormLayout(dialog);
+                auto title=new QLineEdit(previous?previous->title:QString());title->setMaxLength(80);title->setObjectName("smart-folder-name");form->addRow("Название",title);
+                QList<QPair<ChatKind,QCheckBox*>> types;
+                for(const auto &type:{qMakePair(ChatKind::Private,QString("Личные")),qMakePair(ChatKind::Group,QString("Группы")),qMakePair(ChatKind::Channel,QString("Каналы")),qMakePair(ChatKind::Bot,QString("Боты"))}) {
+                    auto box=new QCheckBox(type.second);box->setChecked(previous && previous->kinds.contains(type.first));types.append({type.first,box});form->addRow(box);
+                }
+                auto unread=new QCheckBox("Только непрочитанные");unread->setChecked(previous && previous->unread);form->addRow(unread);
+                auto mentions=new QCheckBox("С упоминаниями");mentions->setChecked(previous && previous->mentions);form->addRow(mentions);
+                auto drafts=new QCheckBox("С черновиками");drafts->setChecked(previous && previous->drafts);form->addRow(drafts);
+                auto archived=new QCheckBox("Включать архивные");archived->setChecked(!previous || previous->includeArchived);form->addRow(archived);
+                auto muted=new QCheckBox("Включать без уведомлений");muted->setChecked(!previous || previous->includeMuted);form->addRow(muted);
+                auto pinned=new QCheckBox("Включать закреплённые");pinned->setChecked(!previous || previous->includePinned);form->addRow(pinned);
+                auto feedback=new QLabel;feedback->setWordWrap(true);form->addRow(feedback);
+                auto buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel);form->addRow(buttons);
+                QObject::connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::close);
+                QObject::connect(buttons,&QDialogButtonBox::accepted,dialog,[=,this]{
+                    SmartFolder f;f.id=previous?previous->id:QStringLiteral("custom.")+QUuid::createUuid().toString(QUuid::WithoutBraces);
+                    f.title=title->text().trimmed();for(const auto &type:types)if(type.second->isChecked())f.kinds.insert(type.first);
+                    f.unread=unread->isChecked();f.mentions=mentions->isChecked();f.drafts=drafts->isChecked();
+                    f.includeArchived=archived->isChecked();f.includeMuted=muted->isChecked();f.includePinned=pinned->isChecked();
+                    const auto saved=previous?folders.updateFolder(f):folders.addFolder(f);
+                    if(!saved.ok()){feedback->setText(saved.error().message);return;}
+                    fillFolders(f.id);status->setText("Папка сохранена для аккаунта");dialog->close();
+                });
+                dialog->open();
+            };
+            QObject::connect(createFolder,&QPushButton::clicked,d,[=]{editor(std::nullopt);});
+            QObject::connect(editFolder,&QPushButton::clicked,d,[=]{if(const auto selected=selectedFolder())editor(selected);});
+            QObject::connect(removeFolder,&QPushButton::clicked,d,[=,this]{
+                const auto selected=selectedFolder();if(!selected)return;
+                auto confirm=new QMessageBox(QMessageBox::Question,"Mitaska","Удалить только правило папки? Чаты и переписка останутся.",QMessageBox::Yes|QMessageBox::No,d);
+                confirm->setDefaultButton(QMessageBox::No);confirm->setAttribute(Qt::WA_DeleteOnClose);
+                QObject::connect(confirm,&QMessageBox::finished,d,[=,this](int value){
+                    if(value!=QMessageBox::Yes)return;
+                    const auto removed=folders.removeFolder(selected->id);
+                    status->setText(removed.ok()?"Правило папки удалено":removed.error().message);
+                    fillFolders("builtin.private");
+                });confirm->open();
+            });
             QObject::connect(chats,&QListWidget::itemActivated,d,[=,this](QListWidgetItem *i){
                 if(jump(i->data(Qt::UserRole).toULongLong(),0,true)) d->close();
             });

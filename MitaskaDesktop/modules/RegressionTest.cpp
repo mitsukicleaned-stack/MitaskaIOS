@@ -156,6 +156,21 @@ int main(int argc,char **argv) {
     VERIFY(folders.count("builtin.unread")==1);
     VERIFY(folders.count("builtin.mentions")==1 && folders.count("builtin.drafts")==1);
     VERIFY(folders.count("builtin.groups")==1 && folders.count("builtin.private")==1);
+    SmartFolder custom{"custom.qa","Private unread",{ChatKind::Private},true};
+    VERIFY(folders.addFolder(custom).ok() && folders.count(custom.id)==1);
+    mem.failWrite=true;
+    auto edited=custom;edited.title="not saved";
+    VERIFY(!folders.updateFolder(edited).ok());
+    VERIFY(!folders.removeFolder(custom.id).ok());
+    mem.failWrite=false;
+    SmartFolderService restoredFolders(&settings);restoredFolders.reset("A",{});
+    const auto restoredList=restoredFolders.folders();
+    VERIFY(std::any_of(restoredList.cbegin(),restoredList.cend(),[](const auto &f){return f.id=="custom.qa" && f.title=="Private unread";}));
+    VERIFY(settings.loadAccount("B").ok());restoredFolders.reset("B",{});
+    VERIFY(restoredFolders.folders().size()==8);
+    VERIFY(settings.loadAccount("A").ok());restoredFolders.reset("A",{});
+    VERIFY(restoredFolders.folders().size()==9 && restoredFolders.removeFolder(custom.id).ok());
+    VERIFY(!restoredFolders.removeFolder("builtin.private").ok());
 
     DownloadHost downloads;
     DownloadManagerService dm(&settings);

@@ -36,6 +36,7 @@ struct Runtime : IMitaskaHost {
     std::function<bool(bool)> applyAutoTranslation;
     DraftRequest requestDraft;
     DraftReplace replaceDraft;
+    std::function<void()> chooseTranslationLanguage;
     ActivityTracker activity;
     RecordingTracker recording;
     TimeService clock;
@@ -362,6 +363,10 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert,bool conte
         column->addWidget(enabled);
         auto note=new QLabel("Язык назначения — из настроек перевода Telegram. Перевод выполняет штатный сервис Telegram для поддерживаемых им языков; ограничения аккаунта и чата сохраняются. Отключите здесь, чтобы вернуться к оригиналам.");
         note->setWordWrap(true);column->addWidget(note);
+        if(r.chooseTranslationLanguage) {
+            auto language=new QPushButton("Выбрать язык назначения Telegram");column->addWidget(language);
+            QObject::connect(language,&QPushButton::clicked,pane,[d,fn=r.chooseTranslationLanguage]{d->close();fn();});
+        }
         auto state=new QLabel;state->setWordWrap(true);column->addWidget(state);
         const auto apply=r.applyAutoTranslation;
         QObject::connect(enabled,&QCheckBox::clicked,pane,[=](bool value){
@@ -490,7 +495,8 @@ void MitaskaDesktop::updateFolders(quint64 id,const QList<ChatMeta> &rows,quint6
 }
 namespace MitaskaDesktop {
 void tools(quint64 id,std::function<void()> translate,std::function<void()> downloads,
-        std::function<bool(bool)> applyAutoTranslation,DraftRequest requestDraft,DraftReplace replaceDraft) {
+        std::function<bool(bool)> applyAutoTranslation,DraftRequest requestDraft,DraftReplace replaceDraft,
+        std::function<void()> chooseTranslationLanguage) {
     const auto runtime=runtimeFor(id);
     if(!runtime || runtime->panel)return;
     runtime->translate=std::move(translate);
@@ -498,6 +504,7 @@ void tools(quint64 id,std::function<void()> translate,std::function<void()> down
     runtime->applyAutoTranslation=std::move(applyAutoTranslation);
     runtime->requestDraft=std::move(requestDraft);
     runtime->replaceDraft=std::move(replaceDraft);
+    runtime->chooseTranslationLanguage=std::move(chooseTranslationLanguage);
 }
 void connectTools(quint64 id,std::function<ConnectStatus()> status,
         std::function<bool(bool)> enable,std::function<void()> refresh) {

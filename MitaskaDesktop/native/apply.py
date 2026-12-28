@@ -191,6 +191,8 @@ patch('history/history_widget.cpp',
                 || weak->_draftHeldWithoutField || weak->shouldShowRichDraftPreview()
                 || !guard.matches(weak->_field->textCursor()) || text.trimmed().isEmpty())return false;
             weak->_field->setTextWithTags({std::move(text),{}});return true;
+        }, [weak=QPointer<HistoryWidget>(this)] {
+            if(weak && weak->isVisible())MitaskaDesktop::chooseTranslationTarget(*weak->controller());
         });
     std::function<void(QString)> insert;
     if (canInsert) insert=[=, weak=QPointer<HistoryWidget>(this)](QString text) {
@@ -351,6 +353,8 @@ patch('history/view/history_view_chat_section.cpp',
             const auto field=currentField();
             if(!field || text.trimmed().isEmpty())return false;
             field->setTextWithTags({std::move(text),{}});return true;
+        }, [weak=QPointer<ChatWidget>(this)] {
+            if(weak && weak->isVisible())MitaskaDesktop::chooseTranslationTarget(*weak->controller());
         });
     std::function<void(QString)> insert;
     if (field) insert=[weak=QPointer<ChatWidget>(this),currentField](QString text) {
