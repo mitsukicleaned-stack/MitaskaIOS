@@ -20,6 +20,10 @@ private slots:
         QVERIFY(r.move("w",c,D::Back,yes)==b);
         QVERIFY(!r.move("w",b,D::Back,yes));
         r.close("w"); QVERIFY(!r.move("w",b,D::Forward,yes));
+        const ReadingPoint empty{"a","empty",{},0,0};
+        r.leave("native",empty);
+        QVERIFY(r.move("native",b,D::Back,yes)==empty);
+        QVERIFY(r.move("native",empty,D::Forward,yes)==b);
     }
 };
 QTEST_GUILESS_MAIN(TestRewind)

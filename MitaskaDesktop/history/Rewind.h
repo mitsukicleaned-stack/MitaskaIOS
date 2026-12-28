@@ -18,7 +18,7 @@ class Rewind {
     QString active;
     int limit = 10;
     bool valid(const ReadingPoint &p) const {
-        return !active.isEmpty() && p.account==active && !p.chat.isEmpty() && p.message!=0;
+        return !active.isEmpty() && p.account==active && !p.chat.isEmpty() && p.message>=0;
     }
     void append(QList<ReadingPoint> &list,const ReadingPoint &p) {
         if(list.isEmpty() || list.last()!=p) list.append(p);

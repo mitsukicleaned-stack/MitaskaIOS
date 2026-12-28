@@ -442,6 +442,18 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert,bool conte
     d->show();
 }
 }
+void MitaskaDesktop::recordVisit(quint64 id,quint64 window,quint64 peer,qint64 message) {
+    const auto runtime=runtimeFor(id);
+    if(!runtime || !window || !peer || message<0)return;
+    runtime->navigation.visit(QString::number(window),{runtime->account,QString::number(peer),{},message,0},false);
+}
+void MitaskaDesktop::closeWindow(quint64 id,quint64 window) {
+    const auto runtime=runtimeFor(id);
+    if(!runtime || !window)return;
+    const auto key=QString::number(window);
+    if(runtime->navigation.window==key && runtime->panel)delete runtime->panel.data();
+    runtime->navigation.closeWindow(key);
+}
 void MitaskaDesktop::navigate(quint64 id,quint64 window,quint64 peer,QString name,int kind,qint64 message,
         std::function<bool(quint64,qint64,bool)> jump){
     const auto runtime=runtimeFor(id);

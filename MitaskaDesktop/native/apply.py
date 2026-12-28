@@ -421,6 +421,22 @@ patch('boxes/connection_box.cpp',
 ('#include "boxes/connection_box.h"','#include "boxes/connection_box.h"\n#include "Mitaska/native/ProxyDiscovery.h"'),
 (', _saveTimer([] { Local::writeSettings(); }) {\n\t_list = ranges::views::all(', ', _saveTimer([] { Local::writeSettings(); }) {\n    MitaskaDesktop::setProxyEditorActive(true);\n    _list = ranges::views::all('),
 ('ProxiesBoxController::~ProxiesBoxController() {','ProxiesBoxController::~ProxiesBoxController() {\n    MitaskaDesktop::setProxyEditorActive(false);'))
+patch('window/window_session_controller.cpp',
+('const auto wasHistory = was.key.history();\n\tconst auto nowHistory = row.key.history();','''const auto wasHistory = was.key.history();
+    const auto nowHistory = row.key.history();
+    const auto record=[&](History *history,FullMsgId hint) {
+        if(!history)return;
+        const auto peer=history->peer;
+        const auto item=(hint.peer==peer->id && IsServerMsgId(hint.msg))
+            ? session().data().message(hint)
+            : (history->scrollTopItem?history->scrollTopItem->data().get():history->lastMessage());
+        const auto message=(item && item->history()==history && item->isRegular()
+            && IsServerMsgId(item->id) && item->allowsForward() && !item->ttlDestroyAt())?item->id.bare:0;
+        MitaskaDesktop::recordVisit(session().uniqueId(),quintptr(this),peer->id.value,message);
+    };
+    if(wasHistory && wasHistory!=nowHistory)record(wasHistory,was.fullId);
+    if(nowHistory)record(nowHistory,row.fullId);'''),
+('SessionController::~SessionController() {','SessionController::~SessionController() {\n    MitaskaDesktop::closeWindow(session().uniqueId(),quintptr(this));'))
 patch('window/main_window.cpp',
 ('const auto title = user.isEmpty() ? u"Telegram"_q : user;',
  'const auto title = user.isEmpty() ? u"Mitaska"_q : user;'),

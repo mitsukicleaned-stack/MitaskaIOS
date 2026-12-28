@@ -250,6 +250,13 @@ int main(int argc,char **argv) {
     nav.rememberJump();nav.visit("window-A",one);
     VERIFY(nav.rewind.move("window-A",one,D::Forward,available)==two);
     VERIFY(!nav.rewind.move("window-B",other,D::Back,available));
+    // Native navigation (without opening the Mitaska panel) keeps independent trails.
+    recordVisit(123,900,20,0);recordVisit(123,901,99,1);recordVisit(123,900,21,5);
+    const auto before=nav.point;
+    recordVisit(123,901,98,2);VERIFY(nav.point==before);
+    const ReadingPoint nativeCurrent{"123","21",{},5,0},nativeOld{"123","20",{},0,0};
+    VERIFY(nav.rewind.move("900",nativeCurrent,D::Back,available)==nativeOld);
+    closeWindow(123,900);VERIFY(!nav.rewind.move("900",nativeOld,D::Forward,available));
     syncAccounts({});
     VERIFY(!runtimeFor(123));
     syncAccounts({123});

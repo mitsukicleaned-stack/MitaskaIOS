@@ -27,6 +27,8 @@ struct ChatMeta {
 };
 void updateFolders(quint64 account,const QList<ChatMeta> &rows,quint64 activePeer=0,
     std::optional<bool> activeDraft=std::nullopt);
+void recordVisit(quint64 account,quint64 window,quint64 peer,qint64 message);
+void closeWindow(quint64 account,quint64 window);
 void navigate(quint64 account, quint64 window, quint64 peer, QString name, int kind, qint64 message,
     std::function<bool(quint64,qint64,bool)> jump);
 }

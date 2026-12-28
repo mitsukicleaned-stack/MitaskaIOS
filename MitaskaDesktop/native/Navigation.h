@@ -34,14 +34,21 @@ struct Navigation final : ISmartBookmarkHost, IAppearanceHost {
         recents.removeIf([](const QString &id){return !id.startsWith("mitaska.tab.");});
         commands.restoreSavedPreferences(settings->accountId(),favorites,recents);
     }
-    void visit(const QString &key,const ReadingPoint &next) {
+    void visit(const QString &key,const ReadingPoint &next,bool makeCurrent=true) {
         const auto previous=lastPoints.value(key);
-        if(previous.chat!=next.chat && previous.message>0 && previous!=skipLeave.value(key))
-            rewind.leave(key,previous);
-        skipLeave.remove(key);
+        if(previous.chat!=next.chat) {
+            // A native chat transition can notify twice (source anchor then target).
+            // Suppress a deliberate rewind's leave only for its source chat.
+            if(!previous.chat.isEmpty() && previous.chat!=skipLeave.value(key).chat)
+                rewind.leave(key,previous);
+            skipLeave.remove(key);
+        }
         lastPoints.insert(key,next);
-        window=key;
-        point=next;
+        if(makeCurrent){window=key;point=next;}
+    }
+    void closeWindow(const QString &key) {
+        rewind.close(key);lastPoints.remove(key);skipLeave.remove(key);
+        if(window==key) {window.clear();point={};jump={};current={};}
     }
     void rememberJump() { skipLeave.insert(window,point); }
     BookmarkAvailability availability(const MessageReference &m) override {
