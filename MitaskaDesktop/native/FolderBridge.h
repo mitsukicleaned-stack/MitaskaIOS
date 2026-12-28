@@ -12,7 +12,8 @@
 #include "main/main_session.h"
 
 namespace MitaskaDesktop {
-inline void refreshSmartFolders(Main::Session &session) {
+inline void refreshSmartFolders(Main::Session &session,quint64 activePeer=0,
+        std::optional<bool> activeDraft=std::nullopt) {
     QList<ChatMeta> rows;
     const auto collect = [&](not_null<Dialogs::MainList*> list,bool archived) {
         for (const auto &row : list->indexed()->all()) {
@@ -35,6 +36,6 @@ inline void refreshSmartFolders(Main::Session &session) {
     collect(session.data().chatsList(),false);
     if (const auto archive=session.data().folderLoaded(Data::Folder::kId))
         collect(archive->chatsList(),true);
-    updateFolders(session.uniqueId(),rows);
+    updateFolders(session.uniqueId(),rows,activePeer,activeDraft);
 }
 }

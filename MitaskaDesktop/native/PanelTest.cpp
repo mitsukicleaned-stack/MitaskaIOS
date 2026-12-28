@@ -66,6 +66,14 @@ int main(int argc,char **argv) {
     VERIFY(runtime->navigation.folders.count("builtin.unread")==2);
     VERIFY(runtime->navigation.folders.count("builtin.mentions")==1);
     VERIFY(runtime->navigation.folders.count("builtin.drafts")==1);
+    updateFolders(123,{{42,"contact",0,false,false,true,true,true,false,10}},42,true);
+    VERIFY(runtime->navigation.folders.count("builtin.drafts")==1);
+    updateFolders(123,{{42,"contact",0,false,false,true,true,true,true,10}},42,false);
+    VERIFY(runtime->navigation.folders.count("builtin.drafts")==0);
+    // Restore the original snapshot for subsequent assertions.
+    updateFolders(123,{{42,"contact",0,false,false,true,true,true,false,10},
+        {43,"group",1,true,true,false,false,false,true,5},
+        {44,"bot",3,false,false,false,true,false,false,9}});
     updateFolders(124,{{999,"foreign",0,false,false,false,true,false,false,1}});
     VERIFY(runtime->navigation.folders.count("builtin.private")==1);
     MitaskaDesktop::open(123,42,[&](QString s){
@@ -276,9 +284,12 @@ int main(int argc,char **argv) {
     navigate(123,1,42,"first account",0,5,[](quint64,qint64,bool){return true;});
     navigate(124,2,42,"second account",0,6,[](quint64,qint64,bool){return true;});
     bool firstApplied=false,secondApplied=false;
-    tools(123,{},[]{},[&](bool enabled){firstApplied=enabled;return true;});
+    bool draftReplaced=false;
+    tools(123,{},[]{},[&](bool enabled){firstApplied=enabled;return true;},
+        [](QObject*,DraftResult done){done("synthetic translation",{});},
+        [&](QString text){draftReplaced=(text=="synthetic translation");return draftReplaced;});
     tools(124,{},[]{},[&](bool enabled){secondApplied=enabled;return true;});
-    MitaskaDesktop::open(123,42,{},true);
+    MitaskaDesktop::open(123,42,[](QString){},true);
     MitaskaDesktop::open(124,42,{},true);
     auto firstPanel=runtime->panel;
     auto secondPanel=second->panel;
@@ -288,6 +299,13 @@ int main(int argc,char **argv) {
     VERIFY(firstTranslate && secondTranslate && !firstTranslate->isChecked() && !secondTranslate->isChecked());
     firstTranslate->click();
     VERIFY(firstApplied && !secondApplied && autoTranslationEnabled(123,42) && !autoTranslationEnabled(124,42));
+    auto draftRequest=firstPanel->findChild<QPushButton*>("draft-translate-request");
+    auto draftPreview=firstPanel->findChild<QPlainTextEdit*>("draft-translate-preview");
+    auto draftReplace=firstPanel->findChild<QPushButton*>("draft-translate-replace");
+    VERIFY(draftRequest && draftPreview && draftReplace && !draftReplace->isEnabled());
+    draftRequest->click();
+    VERIFY(draftPreview->toPlainText()=="synthetic translation" && draftReplace->isEnabled() && !draftReplaced);
+    draftReplace->click();VERIFY(draftReplaced && !draftReplace->isEnabled());
     // Opt in per account and verify observed events never cross accounts.
     runtime->prefs.insert("42",QJsonObject{{"typing",true},{"recording",true}});
     runtime->apply("42");

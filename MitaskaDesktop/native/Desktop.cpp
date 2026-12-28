@@ -27,6 +27,8 @@ struct Runtime : IMitaskaHost {
     Local local{&storage,&core.settings()};
     std::function<void()> translate,downloads;
     std::function<bool(bool)> applyAutoTranslation;
+    DraftRequest requestDraft;
+    DraftReplace replaceDraft;
     ActivityTracker activity;
     RecordingTracker recording;
     TimeService clock;
@@ -108,7 +110,7 @@ void observe(quint64 id,quint64 peer,Action action) {
     } else if(action>=Action::Voice && action<=Action::Upload) {
         r.recording.recordingEvent(a,c,c,action==Action::Voice?K::Voice:action==Action::Round?K::Round:action==Action::Video?K::Video:K::Upload);
     } else if(action>=Action::VoiceReceived) {
-        r.recording.mediaMessageReceived(a,c,c,action==Action::VoiceReceived?K::Voice:action==Action::RoundReceived?K::Round:K::Video);
+        r.recording.mediaMessageReceived(a,c,c,action==Action::VoiceReceived?K::Voice:action==Action::RoundReceived?K::Round:action==Action::VideoReceived?K::Video:K::Upload);
     }
 }
 void closePanel(quint64 id) {
@@ -360,6 +362,38 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert,bool conte
             const auto running=apply(value);
             state->setText(!value?"Автоперевод выключен":running?"Автоперевод включён":"Настройка сохранена; перевод недоступен сейчас. Проверьте настройки, права аккаунта и чата.");
         });
+        if (insert && r.requestDraft && r.replaceDraft) {
+            auto request=new QPushButton("Получить перевод черновика (Telegram)");
+            request->setObjectName("draft-translate-request");
+            auto preview=new QPlainTextEdit;
+            preview->setObjectName("draft-translate-preview");preview->setReadOnly(true);
+            preview->setPlaceholderText("Здесь появится перевод");
+            auto replace=new QPushButton("Заменить черновик переводом (без отправки)");
+            replace->setObjectName("draft-translate-replace");replace->setEnabled(false);
+            auto draftNote=new QLabel("Перевод использует заданный в Telegram язык. По нажатию текст черновика отправляется в сервис перевода Telegram. Заменяется только исходный неизменённый черновик без форматирования.");draftNote->setWordWrap(true);
+            column->addWidget(draftNote);column->addWidget(request);column->addWidget(preview);column->addWidget(replace);
+            const auto draftRequest=r.requestDraft;
+            const auto draftReplace=r.replaceDraft;
+            QObject::connect(request,&QPushButton::clicked,pane,[=]{
+                request->setEnabled(false);replace->setEnabled(false);preview->clear();
+                state->setText("Перевод…");
+                draftRequest(pane,[=,guard=QPointer<QWidget>(pane)](QString text,QString diagnostic){
+                    if(!guard)return;
+                    request->setEnabled(true);
+                    if(!diagnostic.isEmpty() || text.trimmed().isEmpty()) {
+                        state->setText(diagnostic.isEmpty()?"Перевод недоступен":diagnostic);return;
+                    }
+                    preview->setPlainText(text);replace->setEnabled(true);
+                    state->setText("Проверьте перевод перед заменой черновика");
+                });
+            });
+            QObject::connect(replace,&QPushButton::clicked,pane,[=]{
+                if(draftReplace(preview->toPlainText())) {
+                    state->setText("Черновик заменён; сообщение не отправлено");
+                    replace->setEnabled(false);request->setEnabled(false);
+                } else {state->setText("Черновик или чат изменился; откройте Mitaska заново");replace->setEnabled(false);}
+            });
+        }
         column->addStretch();
     }
     if(context && (r.downloads || (insert && r.translate))){
@@ -392,7 +426,7 @@ void MitaskaDesktop::navigate(quint64 id,quint64 window,quint64 peer,QString nam
     item.order=QDateTime::currentMSecsSinceEpoch();
     n.current=item;n.folders.upsert(item);
 }
-void MitaskaDesktop::updateFolders(quint64 id,const QList<ChatMeta> &rows) {
+void MitaskaDesktop::updateFolders(quint64 id,const QList<ChatMeta> &rows,quint64 activePeer,std::optional<bool> activeDraft) {
     const auto runtime=runtimeFor(id);
     if (!runtime || runtime->panel) return;
     auto &n=runtime->navigation;
@@ -402,20 +436,27 @@ void MitaskaDesktop::updateFolders(quint64 id,const QList<ChatMeta> &rows) {
         if (!row.peer || row.kind<0 || row.kind>3) continue;
         const auto peer=QString::number(row.peer);
         if (peer==n.current.peerId) hasCurrent=true;
+        const auto draft=(activeDraft && row.peer==activePeer)?*activeDraft:row.draft;
         snapshots.push_back({runtime->account,peer,row.title,static_cast<ChatKind>(row.kind),
-            row.archived,row.muted,row.pinned,row.unread,row.mentions,row.draft,false,row.order});
+            row.archived,row.muted,row.pinned,row.unread,row.mentions,draft,false,row.order});
     }
-    if (!hasCurrent && !n.current.peerId.isEmpty()) snapshots.push_back(n.current);
+    if (!hasCurrent && !n.current.peerId.isEmpty()) {
+        auto current=n.current;
+        if(activeDraft && current.peerId==QString::number(activePeer))current.draft=*activeDraft;
+        snapshots.push_back(current);
+    }
     n.folders.reset(runtime->account,snapshots);
 }
 namespace MitaskaDesktop {
 void tools(quint64 id,std::function<void()> translate,std::function<void()> downloads,
-        std::function<bool(bool)> applyAutoTranslation) {
+        std::function<bool(bool)> applyAutoTranslation,DraftRequest requestDraft,DraftReplace replaceDraft) {
     const auto runtime=runtimeFor(id);
     if(!runtime || runtime->panel)return;
     runtime->translate=std::move(translate);
     runtime->downloads=std::move(downloads);
     runtime->applyAutoTranslation=std::move(applyAutoTranslation);
+    runtime->requestDraft=std::move(requestDraft);
+    runtime->replaceDraft=std::move(replaceDraft);
 }
 bool autoTranslationEnabled(quint64 id,quint64 peer) {
     const auto runtime=runtimeFor(id);

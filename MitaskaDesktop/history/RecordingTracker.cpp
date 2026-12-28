@@ -187,16 +187,10 @@ bool RecordingTracker::mediaMessageReceived(
     const QDateTime received = receivedAtUtc.toUTC();
 
     // Сначала завершается активная сессия точного типа, затем upload.
-    const QList<RecordingKind> candidates{
-        messageKind,
-        RecordingKind::Upload
-    };
+    QList<RecordingKind> candidates{messageKind};
+    if (messageKind != RecordingKind::Upload) candidates.append(RecordingKind::Upload);
 
     for (const auto kind : candidates) {
-        if (kind == RecordingKind::Upload
-                && messageKind == RecordingKind::Upload) {
-            continue;
-        }
 
         const QString key = sessionKey(accountKey, chatKey, userKey, kind);
         if (m_sessions.contains(key)) {

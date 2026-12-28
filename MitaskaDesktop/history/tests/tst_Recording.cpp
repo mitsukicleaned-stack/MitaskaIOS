@@ -11,6 +11,7 @@ private slots:
     void repeatedRecordingExpiresAfterSixSeconds();
     void voiceMessageCorrelation();
     void delayedMessageCorrelation();
+    void genericUploadCorrelation();
     void retentionAndSettings();
 };
 
@@ -71,6 +72,20 @@ void TestRecording::delayedMessageCorrelation() {
     const auto events = tracker.history()->events("a", "chat");
     QCOMPARE(events.size(), 1);
     QVERIFY(events.first().mediaReceived);
+}
+
+void TestRecording::genericUploadCorrelation() {
+    RecordingTracker tracker;
+    tracker.setActive(true);
+    QVERIFY(tracker.setSettings("a", {true,24,100}));
+    const auto now=QDateTime::currentDateTimeUtc();
+    tracker.recordingEvent("a","chat","user",RecordingKind::Upload,now);
+    tracker.mediaMessageReceived("a","chat","user",RecordingKind::Upload,now.addSecs(2));
+    const auto events=tracker.history()->events("a","chat");
+    QCOMPARE(events.size(),1);
+    QCOMPARE(events.first().kind,RecordingKind::Upload);
+    QVERIFY(events.first().mediaReceived);
+    QVERIFY(tracker.activeRecordings("a","chat").isEmpty());
 }
 
 void TestRecording::retentionAndSettings() {

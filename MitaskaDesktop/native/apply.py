@@ -114,6 +114,18 @@ patch('history/history_widget.cpp',
         }, [weak=QPointer<HistoryWidget>(this),peerId](bool enabled) {
             if(!weak || !weak->isVisible() || !weak->_history || !weak->_peer || weak->_peer->id!=peerId) return false;
             return MitaskaDesktop::refreshAutoTranslation(weak->_history,enabled);
+        }, [weak=QPointer<HistoryWidget>(this),peerId,guard](QObject *lifetime,MitaskaDesktop::DraftResult done) {
+            if(!weak || !weak->isVisible() || !weak->_peer || weak->_peer->id!=peerId || !weak->_field
+                || !weak->_field->isVisible() || !weak->_canSendTexts || weak->_editMsgId
+                || weak->_draftHeldWithoutField || weak->shouldShowRichDraftPreview()
+                || !guard.matches(weak->_field->textCursor())) {done({},QStringLiteral("Черновик изменился"));return;}
+            MitaskaDesktop::requestDraftTranslation(weak->session(),weak->_field->getTextWithTags().text,lifetime,std::move(done));
+        }, [weak=QPointer<HistoryWidget>(this),peerId,guard](QString text) {
+            if(!weak || !weak->isVisible() || !weak->_peer || weak->_peer->id!=peerId || !weak->_field
+                || !weak->_field->isVisible() || !weak->_canSendTexts || weak->_editMsgId
+                || weak->_draftHeldWithoutField || weak->shouldShowRichDraftPreview()
+                || !guard.matches(weak->_field->textCursor()) || text.trimmed().isEmpty())return false;
+            weak->_field->setTextWithTags({std::move(text),{}});return true;
         });
     std::function<void(QString)> insert;
     if (canInsert) insert=[=, weak=QPointer<HistoryWidget>(this)](QString text) {
@@ -123,7 +135,8 @@ patch('history/history_widget.cpp',
             if(weak->isVisible() && !weak->_draftHeldWithoutField
                 && guard.matches(weak->_field->textCursor())) weak->insertTextAtCursor(text);
         };
-    MitaskaDesktop::refreshSmartFolders(session());
+    MitaskaDesktop::refreshSmartFolders(session(),peerId.value,canInsert
+        ? std::optional<bool>(!_field->getTextWithTags().text.trimmed().isEmpty()) : std::nullopt);
     MitaskaDesktop::open(session().uniqueId(), _peer->isUser()?peerId.value:0,
         std::move(insert),true);
     return true;
@@ -257,18 +270,37 @@ patch('history/view/history_view_chat_section.cpp',
         }, [weak=QPointer<ChatWidget>(this),view,peerId](bool enabled) {
             if(!weak || !weak->isVisible() || weak->_id!=view || weak->_peer->id!=peerId) return false;
             return MitaskaDesktop::refreshAutoTranslation(weak->session().data().history(weak->_peer),enabled);
+        }, [weak=QPointer<ChatWidget>(this),currentField](QObject *lifetime,MitaskaDesktop::DraftResult done) {
+            const auto field=currentField();
+            if(!weak || !field) {done({},QStringLiteral("Черновик изменился"));return;}
+            MitaskaDesktop::requestDraftTranslation(weak->session(),field->getTextWithTags().text,lifetime,std::move(done));
+        }, [currentField](QString text) {
+            const auto field=currentField();
+            if(!field || text.trimmed().isEmpty())return false;
+            field->setTextWithTags({std::move(text),{}});return true;
         });
     std::function<void(QString)> insert;
     if (field) insert=[weak=QPointer<ChatWidget>(this),currentField](QString text) {
         if (weak && currentField()) weak->insertTextAtCursor(text);
     };
-    MitaskaDesktop::refreshSmartFolders(session());
+    MitaskaDesktop::refreshSmartFolders(session(),peerId.value,field
+        ? std::optional<bool>(!field->getTextWithTags().text.trimmed().isEmpty()) : std::nullopt);
     MitaskaDesktop::open(session().uniqueId(),_peer->isUser()?peerId.value:0,
         std::move(insert),true);
     return true;
 }
 
 bool ChatWidget::insertTextAtCursor(const QString &text) {'''))
+patch('lang/translate_provider.h',
+('[[nodiscard]] std::unique_ptr<TranslateProvider> CreateTranslateProvider(', '''[[nodiscard]] bool MitaskaUsesMtprotoTranslation();
+[[nodiscard]] std::unique_ptr<TranslateProvider> CreateTranslateProvider('''))
+patch('lang/translate_provider.cpp',
+('std::unique_ptr<TranslateProvider> CreateTranslateProvider(', '''bool MitaskaUsesMtprotoTranslation() {
+    const auto urlTemplate=OptionTranslateUrlTemplate.value();
+    if (!urlTemplate.isEmpty() && urlTemplate.contains(u"%q"_q))return false;
+    return !(Core::App().settings().usePlatformTranslation() && Platform::IsTranslateProviderAvailable());
+}
+std::unique_ptr<TranslateProvider> CreateTranslateProvider('''))
 patch('history/history.h',
 ('void translateTo(LanguageId id);','''void translateTo(LanguageId id);
     void mitaskaAutoTranslateTo(LanguageId id);'''),
@@ -297,27 +329,38 @@ patch('history/view/history_view_translate_tracker.cpp',
     // messages, including short/mixed-language chats, without waiting for detection.
     // The bridge keeps all native session/peer eligibility checks.
     MitaskaDesktop::refreshAutoTranslation(_history,MitaskaDesktop::autoTranslationEnabled(
-        _history->session().uniqueId(),_history->peer->id.value));'''))
+        _history->session().uniqueId(),_history->peer->id.value) && _provider->supportsMessageId());'''))
 patch('window/main_window.cpp',
 ('const auto title = user.isEmpty() ? u"Telegram"_q : user;',
  'const auto title = user.isEmpty() ? u"Mitaska"_q : user;'),
 ('setTitle(text);','setTitle(text.startsWith(u"Mitaska"_q) ? text : u"Mitaska · "_q + text);'))
-anchor='session().data().sendActionManager().registerFor('
-patch('api/api_updates.cpp',(anchor,'''if (when && peer->isUser() && peerId==fromId) {
-        using MAction = MitaskaDesktop::Action;
-        const auto notify = [&](MAction kind) {
-            MitaskaDesktop::observe(session().uniqueId(),peerId.value,kind);
-        };
+# Observe only actual incoming personal-chat status events, even if the native
+# history is not currently loaded. Do not recover or capture unsent content.
+patch('api/api_updates.cpp',
+('const auto history = session().data().historyLoaded(peerId);\n\tif (!history) {\n\t\treturn;\n\t}\n\tconst auto peer = history->peer;\n\tconst auto from = (fromId == session().userPeerId())', '''if (!requestingDifference() && peerId==fromId && peerIsUser(peerId)
+        && fromId!=session().userPeerId()) {
+        using MAction=MitaskaDesktop::Action;
+        const auto notify=[&](MAction kind){MitaskaDesktop::observe(session().uniqueId(),peerId.value,kind);};
         switch(action.type()) {
-        case mtpc_sendMessageTypingAction: notify(MAction::Typing); break;
-        case mtpc_sendMessageRecordAudioAction: notify(MAction::Voice); break;
-        case mtpc_sendMessageRecordRoundAction: notify(MAction::Round); break;
-        case mtpc_sendMessageRecordVideoAction: notify(MAction::Video); break;
-        case mtpc_sendMessageCancelAction: notify(MAction::Cancel); break;
-        default: break;
+        case mtpc_sendMessageTypingAction: notify(MAction::Typing);break;
+        case mtpc_sendMessageRecordAudioAction: notify(MAction::Voice);break;
+        case mtpc_sendMessageRecordRoundAction: notify(MAction::Round);break;
+        case mtpc_sendMessageRecordVideoAction: notify(MAction::Video);break;
+        case mtpc_sendMessageUploadAudioAction:
+        case mtpc_sendMessageUploadRoundAction:
+        case mtpc_sendMessageUploadVideoAction:
+        case mtpc_sendMessageUploadPhotoAction:
+        case mtpc_sendMessageUploadDocumentAction: notify(MAction::Upload);break;
+        case mtpc_sendMessageCancelAction: notify(MAction::Cancel);break;
+        default:break;
         }
     }
-    '''+anchor))
+    const auto history = session().data().historyLoaded(peerId);
+    if (!history) {
+        return;
+    }
+    const auto peer = history->peer;
+    const auto from = (fromId == session().userPeerId())'''))
 patch('window/notifications_manager.cpp',
 ('|| (messageType && item->skipNotification())',
  '|| (messageType && (item->skipNotification() || MitaskaDesktop::inFocus(item->history()->session().uniqueId())))'))
@@ -336,6 +379,7 @@ patch('data/data_session.cpp',
         using MAction = MitaskaDesktop::Action;
         auto kind=MAction::Incoming;
         if (const auto media=item->media()) {
+            if (media->document() || media->photo())kind=MAction::MediaReceived;
             if (const auto doc=media->document()) {
                 if(doc->isVoiceMessage()) kind=MAction::VoiceReceived;
                 else if(doc->isVideoMessage()) kind=MAction::RoundReceived;

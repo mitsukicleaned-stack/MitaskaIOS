@@ -2,8 +2,10 @@
 #include <QString>
 #include <QList>
 #include <functional>
+#include <optional>
+class QObject;
 namespace MitaskaDesktop {
-enum class Action { Typing, Voice, Round, Video, Upload, Cancel, Incoming, VoiceReceived, RoundReceived, VideoReceived };
+enum class Action { Typing, Voice, Round, Video, Upload, Cancel, Incoming, VoiceReceived, RoundReceived, VideoReceived, MediaReceived };
 // Account runtimes are independent; only unlocked, authenticated sessions are registered.
 void activateAccount(quint64 id);
 void forgetAccount(quint64 id);
@@ -21,7 +23,8 @@ struct ChatMeta {
     bool archived,muted,pinned,unread,mentions,draft;
     qint64 order;
 };
-void updateFolders(quint64 account,const QList<ChatMeta> &rows);
+void updateFolders(quint64 account,const QList<ChatMeta> &rows,quint64 activePeer=0,
+    std::optional<bool> activeDraft=std::nullopt);
 void navigate(quint64 account, quint64 window, quint64 peer, QString name, int kind, qint64 message,
     std::function<bool(quint64,qint64,bool)> jump);
 }
@@ -29,8 +32,11 @@ namespace MitaskaDesktop {
 bool inFocus(quint64 id);
 void receiveText(quint64 id,quint64 peer,qint64 msg,QString title,QString text,qint64 sent,bool outgoing);
 void deleted(quint64 id,quint64 peer,qint64 msg);
+using DraftResult=std::function<void(QString,QString)>; // translated text, diagnostic
+using DraftRequest=std::function<void(QObject*,DraftResult)>;
+using DraftReplace=std::function<bool(QString)>;
 void tools(quint64 id,std::function<void()> translate,std::function<void()> downloads,
-    std::function<bool(bool)> applyAutoTranslation={});
+    std::function<bool(bool)> applyAutoTranslation={},DraftRequest requestDraft={},DraftReplace replaceDraft={});
 bool autoTranslationEnabled(quint64 id,quint64 peer);
 bool setAutoTranslationEnabled(quint64 id,quint64 peer,bool enabled);
 }
