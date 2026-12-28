@@ -344,11 +344,19 @@ int main(int argc,char **argv) {
     attachDownloadHost(123,std::make_shared<QueueTestHost>());
     VERIFY(enqueueDownload(123,{"123","42","qa-file","synthetic file","file",0,"example.txt"}).isEmpty());
     VERIFY(!enqueueDownload(124,{"123","42","qa-file","synthetic file","file",0,"example.txt"}).isEmpty());
+    bool discoveryEnabled=false;
+    int refreshes=0;
+    connectTools(123,[&]{return ConnectStatus{discoveryEnabled,QStringLiteral("test"),0,2,0};},
+        [&](bool enabled){discoveryEnabled=enabled;return true;},[&]{++refreshes;});
     MitaskaDesktop::open(123);
     auto queuePanel=runtimeFor(123)->panel;
     VERIFY(queuePanel);
     const auto queueList=queuePanel->findChild<QListWidget*>("download-queue");
     VERIFY(queueList && queueList->count()==1);
+    const auto proxyToggle=queuePanel->findChild<QCheckBox*>("connect-discovery");
+    VERIFY(proxyToggle && !proxyToggle->isChecked());proxyToggle->click();VERIFY(discoveryEnabled);
+    for(auto button:queuePanel->findChildren<QPushButton*>())if(button->text()=="Обновить список сейчас")button->click();
+    VERIFY(refreshes==1);proxyToggle->click();VERIFY(!discoveryEnabled);
     VERIFY(!runtimeFor(124)->downloadHost);
     syncAccounts({});
     return 0;

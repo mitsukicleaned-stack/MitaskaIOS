@@ -39,6 +39,9 @@ using DraftRequest=std::function<void(QObject*,DraftResult)>;
 using DraftReplace=std::function<bool(QString)>;
 void tools(quint64 id,std::function<void()> translate,std::function<void()> downloads,
     std::function<bool(bool)> applyAutoTranslation={},DraftRequest requestDraft={},DraftReplace replaceDraft={});
+struct ConnectStatus {bool enabled=false;QString detail;int managed=0,total=0;qint64 lastSuccess=0;};
+void connectTools(quint64 id,std::function<ConnectStatus()> status,
+    std::function<bool(bool)> enable,std::function<void()> refresh);
 void setAppearanceHost(quint64 id,std::function<void()> openNativeSettings);
 void attachDownloadHost(quint64 id,std::shared_ptr<Mitaska::IDownloadHost> host);
 QString enqueueDownload(quint64 id,const Mitaska::DownloadRequest &request);

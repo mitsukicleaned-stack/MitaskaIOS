@@ -30,6 +30,9 @@ struct Runtime : IMitaskaHost {
     std::shared_ptr<IDownloadHost> downloadHost;
     QTimer downloadTimer;
     std::function<void()> translate,downloads,openNativeAppearance;
+    std::function<ConnectStatus()> connectStatus;
+    std::function<bool(bool)> connectEnable;
+    std::function<void()> connectRefresh;
     std::function<bool(bool)> applyAutoTranslation;
     DraftRequest requestDraft;
     DraftReplace replaceDraft;
@@ -416,6 +419,24 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert,bool conte
             QObject::connect(downloads,&QPushButton::clicked,d,[d,fn=r.downloads]{d->close();fn();});
         }
     }
+    if(r.connectStatus && r.connectEnable && r.connectRefresh) {
+        auto pane=new QWidget;tabs->addTab(pane,"Mitaska Connect");auto column=new QVBoxLayout(pane);
+        auto explanation=new QLabel("Фоновое обновление добавляет публичные MTProto-прокси из HTTPS-источников. Оператор прокси видит ваш IP. Ротация Telegram проверяет доступность; ручные прокси и текущий сервер не удаляются. Отключение обновления не выключает ротацию и не удаляет уже сохранённые прокси.");explanation->setWordWrap(true);column->addWidget(explanation);
+        auto enabled=new QCheckBox("Автоматически обновлять список прокси");enabled->setObjectName("connect-discovery");column->addWidget(enabled);
+        auto refresh=new QPushButton("Обновить список сейчас");column->addWidget(refresh);
+        auto state=new QLabel;state->setWordWrap(true);column->addWidget(state);column->addStretch();
+        const auto status=r.connectStatus;
+        const auto set=r.connectEnable;
+        const auto run=r.connectRefresh;
+        auto render=[=]{
+            const auto v=status();const QSignalBlocker blocker(enabled);enabled->setChecked(v.enabled);refresh->setEnabled(v.enabled);
+            const auto stamp=v.lastSuccess>0?QDateTime::fromSecsSinceEpoch(v.lastSuccess).toLocalTime().toString(Qt::ISODate):QStringLiteral("ещё не обновлялся");
+            state->setText(QStringLiteral("Прокси в списке: %1; управляемых: %2\nПоследнее обновление: %3\n%4").arg(v.total).arg(v.managed).arg(stamp,v.detail));
+        };
+        QObject::connect(enabled,&QCheckBox::clicked,pane,[=](bool value){set(value);render();});
+        QObject::connect(refresh,&QPushButton::clicked,pane,[=]{run();render();});
+        auto timer=new QTimer(pane);QObject::connect(timer,&QTimer::timeout,pane,render);timer->start(1000);render();
+    }
     if(r.downloadHost)attachDownloadQueue(tabs,&r.queue,r.downloadHost.get());
     r.navigation.attachPalette(d,tabs,layout);
     d->show();
@@ -465,6 +486,12 @@ void tools(quint64 id,std::function<void()> translate,std::function<void()> down
     runtime->applyAutoTranslation=std::move(applyAutoTranslation);
     runtime->requestDraft=std::move(requestDraft);
     runtime->replaceDraft=std::move(replaceDraft);
+}
+void connectTools(quint64 id,std::function<ConnectStatus()> status,
+        std::function<bool(bool)> enable,std::function<void()> refresh) {
+    if(const auto runtime=runtimeFor(id);runtime && !runtime->panel) {
+        runtime->connectStatus=std::move(status);runtime->connectEnable=std::move(enable);runtime->connectRefresh=std::move(refresh);
+    }
 }
 void setAppearanceHost(quint64 id,std::function<void()> openNativeSettings) {
     if(const auto runtime=runtimeFor(id);runtime && !runtime->panel)runtime->openNativeAppearance=std::move(openNativeSettings);

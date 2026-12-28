@@ -24,6 +24,7 @@ jobs:
             Telegram/SourceFiles/core
             Telegram/SourceFiles/main
             Telegram/SourceFiles/lang
+            Telegram/SourceFiles/boxes
             Telegram/SourceFiles/settings/sections
             Telegram/SourceFiles/history
             Telegram/SourceFiles/window

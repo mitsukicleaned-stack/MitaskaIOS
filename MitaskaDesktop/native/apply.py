@@ -15,7 +15,10 @@ def patch(file,*changes):
     path.write_text('#include "Mitaska/native/Desktop.h"\n'+code,encoding='utf8')
 
 patch('core/application.cpp',
-('Application::~Application() {','Application::~Application() {\n    MitaskaDesktop::shutdown();'),
+('#include "core/application.h"','#include "core/application.h"\n#include "Mitaska/native/ProxyDiscovery.h"'),
+('std::unique_ptr<ProxyRotationManager> proxyRotation;','std::unique_ptr<ProxyRotationManager> proxyRotation;\n    std::unique_ptr<MitaskaDesktop::ProxyDiscovery> mitaskaDiscovery;'),
+('void Application::startSettingsAndBackground() {','void Application::startSettingsAndBackground() {\n    if (!_private->mitaskaDiscovery) _private->mitaskaDiscovery=std::make_unique<MitaskaDesktop::ProxyDiscovery>(!Local::oldSettingsVersion());'),
+('Application::~Application() {','Application::~Application() {\n    _private->mitaskaDiscovery.reset();\n    MitaskaDesktop::shutdown();'),
 ('passcodeLockChanges(\n\t) | rpl::on_next([=] {\n\t\t_shouldLockAt = 0;', '''const auto syncMitaska = [=] {
         QList<quint64> active;
         if (!passcodeLocked()) {
@@ -31,6 +34,59 @@ patch('core/application.cpp',
         syncMitaska();'''),
 ('if (session && !UpdaterDisabled()) {','''syncMitaska();
         if (session && !UpdaterDisabled()) {'''))
+patch('core/proxy_rotation_manager.h',
+('crl::time availableAt = 0;', 'crl::time availableAt = 0;\n        int mitaskaPing = -1;'))
+patch('core/proxy_rotation_manager.cpp',
+('#include "core/proxy_rotation_manager.h"','#include "core/proxy_rotation_manager.h"\n#include "Mitaska/native/ProxyFeed.h"'),
+('if (entry.checking) {\n\t\t\tcontinue;\n\t\t}\n\t\tentry.checking = true;', '''if (entry.checking || (entry.availableAt>=_switchStartedAt && entry.mitaskaPing>=0
+            && crl::now()-entry.availableAt<kProxyRotationCheckLifetime)) {
+            continue;
+        }
+        entry.checking = true;'''),
+('entry->availableAt = crl::now();','entry->availableAt = crl::now();\n    entry->mitaskaPing=ping;'),
+('entry.checking = false;\n\t\tentry.startedAt = 0;\n\t}\n}\n\nvoid ProxyRotationManager::startNextCheck()', 'entry.checking = false;\n        entry.startedAt = 0;\n        entry.availableAt = 0;\n        entry.mitaskaPing = -1;\n    }\n}\n\nvoid ProxyRotationManager::startNextCheck()'),
+('entry->checking = false;\n\tentry->startedAt = 0;\n}\n\nbool ProxyRotationManager::switchToAvailable()', '''entry->checking = false;
+    entry->startedAt = 0;
+    entry->availableAt = 0;
+    entry->mitaskaPing = -1;
+}
+
+bool ProxyRotationManager::switchToAvailable()'''),
+('''	const auto &settings = App().settings().proxy();
+	for (const auto index : _probeOrder) {
+		if (index < 0 || index >= int(settings.list().size())) {
+			continue;
+		}
+		const auto &proxy = settings.list()[index];
+		const auto entry = find(proxy);
+		if (!entry || entry->checking || !entry->availableAt) {
+			continue;
+		}
+		if (entry->availableAt < _switchStartedAt) {
+			continue;
+		}
+		_waitingToSwitch = false;
+		App().setCurrentProxy(proxy, MTP::ProxyData::Settings::Enabled);
+		App().saveSettingsDelayed();
+		return true;
+	}
+	return false;''','''    const auto &settings=App().settings().proxy();
+    int bestIndex=-1,bestPing=-1;
+    for(const auto index:_probeOrder) {
+        if(index<0 || index>=int(settings.list().size()))continue;
+        const auto entry=find(settings.list()[index]);
+        if(!entry || entry->checking || !entry->availableAt || entry->availableAt<_switchStartedAt
+            || crl::now()-entry->availableAt>=kProxyRotationCheckLifetime)continue;
+        if(MitaskaDesktop::betterProxyPing(entry->mitaskaPing,bestPing)) {
+            bestIndex=index;bestPing=entry->mitaskaPing;
+        }
+    }
+    if(bestIndex<0)return false;
+    const auto proxy=settings.list()[bestIndex];
+    _waitingToSwitch=false;
+    App().setCurrentProxy(proxy,MTP::ProxyData::Settings::Enabled);
+    App().saveSettingsDelayed();
+    return true;'''))
 patch('main/main_account.cpp',
 ('_sessionValue = _session.get();','''_sessionValue = _session.get();
     if (!Core::App().passcodeLocked() && !Core::Quitting())
@@ -39,11 +95,12 @@ patch('main/main_account.cpp',
     MitaskaDesktop::forgetAccount(_session->uniqueId());
     _sessionValue = nullptr;'''))
 patch('settings/sections/settings_main.cpp',
-('#include "settings/sections/settings_main.h"','#include "settings/sections/settings_main.h"\n#include "Mitaska/native/DownloadBridge.h"'),
+('#include "settings/sections/settings_main.h"','#include "settings/sections/settings_main.h"\n#include "Mitaska/native/DownloadBridge.h"\n#include "Mitaska/native/ProxyDiscovery.h"'),
 ('\t\tBuildSectionButtons(builder);','''BuildSectionButtons(builder);
         AddButtonWithIcon(container, rpl::single(QStringLiteral("Mitaska")),
             st::settingsButton, { &st::menuIconManage })->setClickedCallback([=] {
                 MitaskaDesktop::ensureDownloadHost(controller->session());
+                MitaskaDesktop::attachConnectHost(controller->session().uniqueId());
                 MitaskaDesktop::setAppearanceHost(controller->session().uniqueId(),[weak=base::make_weak(controller)] {
                     if(const auto current=weak.get())current->showSettings(Settings::ChatId());
                 });
@@ -70,6 +127,7 @@ patch('history/history_widget.cpp',
 #include "Mitaska/native/DraftGuard.h"
 #include "Mitaska/native/TranslationBridge.h"
 #include "Mitaska/native/DownloadBridge.h"
+#include "Mitaska/native/ProxyDiscovery.h"
 #include "settings/sections/settings_chat.h"
 #include "boxes/translate_box.h"
 #include "info/info_memento.h"
@@ -143,6 +201,7 @@ patch('history/history_widget.cpp',
                 && guard.matches(weak->_field->textCursor())) weak->insertTextAtCursor(text);
         };
     MitaskaDesktop::ensureDownloadHost(session());
+    MitaskaDesktop::attachConnectHost(session().uniqueId());
     MitaskaDesktop::setAppearanceHost(session().uniqueId(),[weak=base::make_weak(controller())] {
         if(const auto current=weak.get())current->showSettings(Settings::ChatId());
     });
@@ -228,6 +287,7 @@ patch('history/view/history_view_chat_section.cpp',
 #include "Mitaska/native/DraftGuard.h"
 #include "Mitaska/native/TranslationBridge.h"
 #include "Mitaska/native/DownloadBridge.h"
+#include "Mitaska/native/ProxyDiscovery.h"
 #include "settings/sections/settings_chat.h"
 #include "boxes/translate_box.h"
 #include "info/info_memento.h"
@@ -297,6 +357,7 @@ patch('history/view/history_view_chat_section.cpp',
         if (weak && currentField()) weak->insertTextAtCursor(text);
     };
     MitaskaDesktop::ensureDownloadHost(session());
+    MitaskaDesktop::attachConnectHost(session().uniqueId());
     MitaskaDesktop::setAppearanceHost(session().uniqueId(),[weak=base::make_weak(controller())] {
         if(const auto current=weak.get())current->showSettings(Settings::ChatId());
     });
@@ -356,6 +417,10 @@ patch('history/view/media/history_view_save_document_action.cpp',
             if(const auto current=weak.get())MitaskaDesktop::queueDocumentDownload(current->session(),contextId);
         },&st::menuIconDownload);
     }'''))
+patch('boxes/connection_box.cpp',
+('#include "boxes/connection_box.h"','#include "boxes/connection_box.h"\n#include "Mitaska/native/ProxyDiscovery.h"'),
+(', _saveTimer([] { Local::writeSettings(); }) {\n\t_list = ranges::views::all(', ', _saveTimer([] { Local::writeSettings(); }) {\n    MitaskaDesktop::setProxyEditorActive(true);\n    _list = ranges::views::all('),
+('ProxiesBoxController::~ProxiesBoxController() {','ProxiesBoxController::~ProxiesBoxController() {\n    MitaskaDesktop::setProxyEditorActive(false);'))
 patch('window/main_window.cpp',
 ('const auto title = user.isEmpty() ? u"Telegram"_q : user;',
  'const auto title = user.isEmpty() ? u"Mitaska"_q : user;'),
