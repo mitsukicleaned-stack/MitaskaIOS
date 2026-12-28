@@ -564,6 +564,25 @@ void receiveText(quint64 id,quint64 peer,qint64 msg,QString title,QString text,q
     l.archive.appendMessage({l.account,c,m,who,text,{},stamp,outgoing,true});
     l.removed.capture({l.account,c,m,outgoing?l.account:c,title,text,{},stamp,QDateTime::currentDateTimeUtc(),true});
 }
+bool archiveSelected(quint64 id,quint64 peer) {
+    const auto runtime=runtimeFor(id);
+    return runtime && peer && runtime->local.ready
+        && runtime->local.selected(QString::number(peer));
+}
+void receiveAttachment(quint64 id,quint64 peer,qint64 msg,QString title,QString text,
+        qint64 sent,bool outgoing,Mitaska::ArchivedAttachment attachment) {
+    const auto runtime=runtimeFor(id);
+    if(!runtime||!archiveSelected(id,peer)||msg<=0||!attachment.validMetadata())return;
+    auto &l=runtime->local;
+    const auto c=QString::number(peer),m=QString::number(msg);
+    const auto stamp=QDateTime::fromSecsSinceEpoch(sent,Qt::UTC);
+    const auto description=attachment.kind==ArchivedAttachment::Kind::Voice
+        ? QStringLiteral("Голосовое сообщение") : QStringLiteral("Видеосообщение");
+    auto capture=DeletedMessageCapture{l.account,c,m,outgoing?l.account:c,title,text,description,
+        stamp,QDateTime::currentDateTimeUtc(),true};
+    capture.attachment=std::move(attachment);
+    l.removed.capture(capture);
+}
 quint64 inlineDeletedRevision(quint64 id,quint64 peer) {
     const auto runtime=runtimeFor(id);
     return runtime && runtime->local.selected(QString::number(peer))?runtime->inlineRevision:0;
@@ -578,13 +597,15 @@ QList<InlineDeletedCopy> inlineDeletedCopies(quint64 id,quint64 peer) {
     for(const auto &record:local.removed.deletedMessages(local.account,chat)) {
         bool ok=false;
         const auto originalId=record.messageKey.toLongLong(&ok);
-        if(!ok||originalId<=0||!record.sentAtUtc.isValid()||record.text.isEmpty())continue;
+        if(!ok||originalId<=0||!record.sentAtUtc.isValid()||(!record.attachment.validMetadata()&&record.text.isEmpty()))continue;
         const auto sent=record.sentAtUtc.toSecsSinceEpoch();
         if(sent<=0)continue;
-        const auto author=record.senderKey==local.account?QStringLiteral("Вы"):QStringLiteral("Собеседник");
-        const auto text=QStringLiteral("⌫ Удалено · локальная копия\n%1 · %2\n%3")
-            .arg(author,record.sentAtUtc.toLocalTime().toString(QStringLiteral("dd.MM.yyyy HH:mm")),record.text);
-        result.push_back({originalId,sent,text});
+        auto text=record.text;
+        if(record.attachment.validMetadata()&&!record.attachment.playable()) {
+            if(!text.isEmpty())text+=QStringLiteral("\n");
+            text+=record.contentDescription+QStringLiteral(" · файл не сохранён");
+        }
+        result.push_back({originalId,sent,text,record.senderKey==local.account,record.attachment});
     }
     return result;
 }

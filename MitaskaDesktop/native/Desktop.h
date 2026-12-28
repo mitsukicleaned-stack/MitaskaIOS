@@ -4,6 +4,7 @@
 #include <functional>
 #include <optional>
 #include <memory>
+#include "../history/DeletedMessageTypes.h"
 namespace Mitaska { class IDownloadHost; struct DownloadRequest; }
 class QObject;
 namespace MitaskaDesktop {
@@ -36,9 +37,18 @@ namespace MitaskaDesktop {
 bool inFocus(quint64 id);
 void receiveText(quint64 id,quint64 peer,qint64 msg,QString title,QString text,qint64 sent,bool outgoing);
 void deleted(quint64 id,quint64 peer,qint64 msg);
+bool archiveSelected(quint64 id,quint64 peer);
+void receiveAttachment(quint64 id,quint64 peer,qint64 msg,QString title,QString text,
+    qint64 sent,bool outgoing,Mitaska::ArchivedAttachment attachment);
 // Read-only view data for an enabled, unlocked personal chat. No cloud IDs
 // are created or reused to display copies.
-struct InlineDeletedCopy { qint64 originalId=0; qint64 sent=0; QString text; };
+struct InlineDeletedCopy {
+    qint64 originalId=0;
+    qint64 sent=0;
+    QString text;
+    bool outgoing=false;
+    Mitaska::ArchivedAttachment attachment;
+};
 QList<InlineDeletedCopy> inlineDeletedCopies(quint64 id,quint64 peer);
 quint64 inlineDeletedRevision(quint64 id,quint64 peer);
 using DraftResult=std::function<void(QString,QString)>; // translated text, diagnostic

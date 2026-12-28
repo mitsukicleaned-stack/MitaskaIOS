@@ -62,7 +62,7 @@ struct Local final : IArchiveVault, IFocusHost {
     bool prepare(){
         if(ready)return true;
         ready=archive.setSettings(account,{true,6*1024*1024}) && archive.unlock(account,{})
-            && removed.loadAccount(account) && removed.setSettings(account,{true,30,6*1024*1024});
+            && removed.loadAccount(account) && removed.setSettings(account,{true,30,20*1024*1024});
         if(ready)removed.maintenance();
         return ready;
     }
@@ -98,9 +98,9 @@ struct Local final : IArchiveVault, IFocusHost {
         auto page=new QWidget;
         auto layout=new QVBoxLayout(page);
         tabs->addTab(page,"Архив");
-        auto notice=new QLabel("Локальные копии новых обычных текстов сохраняются на этом ПК. В выбранном личном чате удалённые тексты видны как локальные плашки с исходным временем; это не сообщения Telegram. Защита учётной записью Windows. При экспорте создаётся открытый файл.");
+        auto notice=new QLabel("Локальный архив выбранного чата: обычные тексты, голосовые и кружки, если полный файл уже получен на ПК (до 8 МБ). Копии видны в переписке с отметкой удаления, не восстанавливаются в Telegram. Защита учётной записью Windows. При экспорте создаётся открытый файл.");
         notice->setWordWrap(true);layout->addWidget(notice);
-        auto keep=new QCheckBox("Сохранять новые тексты этого личного чата");
+        auto keep=new QCheckBox("Сохранять обычные сообщения этого личного чата");
         keep->setChecked(selected(chat));keep->setEnabled(!chat.isEmpty());
         layout->addWidget(keep);
         auto view=new QPushButton("Показать локальные копии");

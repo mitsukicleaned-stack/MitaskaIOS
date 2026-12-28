@@ -118,13 +118,31 @@ int main(int argc,char **argv) {
     VERIFY(runtime->local.removed.deletedMessages("123").size()==1);
     const auto inlineRows=inlineDeletedCopies(123,42);
     VERIFY(inlineRows.size()==1 && inlineRows.first().originalId==2 && inlineRows.first().sent==stamp);
-    VERIFY(inlineRows.first().text.contains("saved") && inlineRows.first().text.contains("Удалено"));
+    VERIFY(inlineRows.first().text=="saved" && !inlineRows.first().outgoing);
     VERIFY(inlineDeletedCopies(123,43).isEmpty() && inlineDeletedCopies(124,42).isEmpty());
     const auto beforeInline=inlineDeletedRevision(123,42);
     VERIFY(runtime->local.selectChat("42","sample",false));
     VERIFY(inlineDeletedCopies(123,42).isEmpty() && inlineDeletedRevision(123,42)!=beforeInline);
     VERIFY(runtime->local.selectChat("42","sample",true));
     VERIFY(inlineDeletedCopies(123,42).size()==1);
+    ArchivedAttachment voice{ArchivedAttachment::Kind::Voice,1500,0,0,QByteArray("OggS-test")};
+    receiveAttachment(124,42,4,"sample",{},stamp,true,voice);
+    receiveAttachment(123,43,4,"other",{},stamp,true,voice);
+    receiveAttachment(123,42,4,"sample",{},stamp,true,voice);
+    deleted(123,42,4);
+    voice.bytes.clear();
+    receiveAttachment(123,42,5,"sample",{},stamp,false,voice);
+    deleted(123,42,5);
+    const auto mediaRows=inlineDeletedCopies(123,42);
+    VERIFY(mediaRows.size()==3);
+    bool playable=false,missing=false;
+    for(const auto &row:mediaRows) {
+        if(row.originalId==4)playable=row.outgoing && row.text.isEmpty() && row.attachment.playable();
+        if(row.originalId==5)missing=!row.outgoing && row.text.contains("файл не сохранён") && !row.attachment.playable();
+    }
+    VERIFY(playable && missing);
+    VERIFY(inlineDeletedCopies(123,43).isEmpty() && inlineDeletedCopies(124,42).isEmpty());
+
     auto bookmarkTags=dialog->findChild<QLineEdit*>("bookmark-tags");
     auto bookmarkSearch=dialog->findChild<QLineEdit*>("bookmark-search");
     auto bookmarkList=dialog->findChild<QListWidget*>("bookmark-list");

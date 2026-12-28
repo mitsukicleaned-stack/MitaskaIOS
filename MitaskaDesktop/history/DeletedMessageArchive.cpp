@@ -11,7 +11,7 @@ constexpr qint64 kMinimumBytes = 1024 * 1024;
 constexpr qint64 kMaximumBytes = 1024LL * 1024 * 1024;
 
 QJsonObject toJson(const DeletedMessageRecord &record) {
-    return {
+    QJsonObject result{
         {"chat", record.chatKey},
         {"message", record.messageKey},
         {"sender", record.senderKey},
@@ -24,6 +24,14 @@ QJsonObject toJson(const DeletedMessageRecord &record) {
             ? QJsonValue(record.deletedAtUtc.toMSecsSinceEpoch())
             : QJsonValue(QJsonValue::Null)}
     };
+    const auto &a=record.attachment;
+    if(a.validMetadata()) {
+        QJsonObject media{{"kind",int(a.kind)},{"durationMs",a.durationMs},
+            {"width",a.width},{"height",a.height}};
+        if(a.playable())media.insert("bytes",QString::fromLatin1(a.bytes.toBase64()));
+        result.insert("attachment",media);
+    }
+    return result;
 }
 
 DeletedMessageRecord fromJson(
@@ -41,6 +49,21 @@ DeletedMessageRecord fromJson(
         object.value("sent").toInteger(), Qt::UTC);
     record.firstSeenAtUtc = QDateTime::fromMSecsSinceEpoch(
         object.value("seen").toInteger(), Qt::UTC);
+
+    const auto media=object.value("attachment").toObject();
+    ArchivedAttachment a;
+    a.kind=ArchivedAttachment::Kind(media.value("kind").toInt());
+    a.durationMs=media.value("durationMs").toInteger();
+    a.width=media.value("width").toInt();
+    a.height=media.value("height").toInt();
+    if(a.validMetadata()) {
+        const auto encoded=media.value("bytes").toString();
+        if(encoded.size()<=(ArchivedAttachment::MaxBytes+2)/3*4) {
+            a.bytes=QByteArray::fromBase64(encoded.toLatin1(),QByteArray::AbortOnBase64DecodingErrors);
+            if(!a.playable())a.bytes.clear();
+        }
+        record.attachment=std::move(a);
+    }
 
     if (!object.value("deleted").isNull()) {
         record.deletedAtUtc = QDateTime::fromMSecsSinceEpoch(
@@ -224,6 +247,10 @@ bool DeletedMessageArchive::capture(const DeletedMessageCapture &capture) {
     record.contentDescription = capture.contentDescription;
     record.sentAtUtc = capture.sentAtUtc.toUTC();
     record.firstSeenAtUtc = capture.firstSeenAtUtc.toUTC();
+    if(capture.attachment.validMetadata()) {
+        record.attachment=capture.attachment;
+        if(!record.attachment.playable())record.attachment.bytes.clear();
+    }
 
     bool replaced = false;
     for (auto &existing : records) {
@@ -232,6 +259,8 @@ bool DeletedMessageArchive::capture(const DeletedMessageCapture &capture) {
             // Уже отмеченное удаление не превращается обратно в обычную запись.
             record.deletedAtUtc = existing.deletedAtUtc;
             record.firstSeenAtUtc = existing.firstSeenAtUtc;
+            if(existing.attachment.playable() && record.attachment.kind==existing.attachment.kind
+                    && !record.attachment.playable())record.attachment=existing.attachment;
             existing = record;
             replaced = true;
             break;

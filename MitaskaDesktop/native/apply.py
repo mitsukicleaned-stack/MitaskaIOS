@@ -291,11 +291,13 @@ void ComposeControls::mitaskaSetOpen(std::function<void()> callback) {
 }
 Ui::InputField *ComposeControls::fieldForMention() const {'''))
 patch('history/view/history_view_chat_section.h',
-('#pragma once','#pragma once\n#include <QHash>'),
+('#pragma once','#pragma once\n#include <QHash>\n#include <memory>'),
+('class RepliesList;','class RepliesList;\nclass DocumentMedia;'),
 ('	void resizeEvent(QResizeEvent *e) override;', '''	bool mitaskaOpenPanel();
     Data::MessagesSlice mitaskaMixDeleted(Data::MessagesSlice slice);
     void mitaskaClearDeleted();
     QHash<qint64,FullMsgId> _mitaskaDeletedViews;
+    QHash<qint64,std::shared_ptr<Data::DocumentMedia>> _mitaskaDeletedMedia;
     quint64 _mitaskaDeletedRevision=0;
     void resizeEvent(QResizeEvent *e) override;'''))
 patch('history/view/history_view_chat_section.cpp',
@@ -305,6 +307,9 @@ patch('history/view/history_view_chat_section.cpp',
 #include <QPointer>
 #include <QTimer>
 #include <limits>
+#include "base/random.h"
+#include "data/data_document.h"
+#include "data/data_document_media.h"
 #include "Mitaska/native/InlineDeleted.h"
 #include "Mitaska/native/FolderBridge.h"
 #include "Mitaska/native/DraftGuard.h"
@@ -358,9 +363,16 @@ bool ChatWidget::listAllowsMultiSelect()''', '''\t) | rpl::before_next([=](const
 }
 
 void ChatWidget::mitaskaClearDeleted() {
-    // These are non-history local service entries, exclusively owned by this
-    // widget. Destroying them never sends a Telegram delete or read request.
+    // Local, non-history entries never have real server message IDs.
     const auto previous=std::exchange(_mitaskaDeletedViews,{});
+    const auto previousMedia=std::exchange(_mitaskaDeletedMedia,{});
+    if(!previousMedia.isEmpty() && !Core::Quitting()) {
+        const auto player=Media::Player::instance();
+        const auto current=player->current(AudioMsgId::Type::Voice).contextId();
+        for(const auto &id:previous) {
+            if(id==current) {player->stop(AudioMsgId::Type::Voice);break;}
+        }
+    }
     for (const auto &id:previous) {
         if(const auto item=session().data().message(id))item->destroy();
     }
@@ -390,6 +402,7 @@ Data::MessagesSlice ChatWidget::mitaskaMixDeleted(Data::MessagesSlice slice) {
     std::vector<FullMsgId> mixed;
     mixed.reserve(slice.ids.size()+placements.size());
     QHash<qint64,FullMsgId> next;
+    QHash<qint64,std::shared_ptr<Data::DocumentMedia>> nextMedia;
     std::size_t row=0;
     for(std::size_t i=0;i<=slice.ids.size();++i) {
         while(row<placements.size() && placements[row].before==i) {
@@ -397,18 +410,52 @@ Data::MessagesSlice ChatWidget::mitaskaMixDeleted(Data::MessagesSlice slice) {
             if(copy.sent>std::numeric_limits<TimeId>::max()
                     || !IsServerMsgId(MsgId(copy.originalId)))continue;
             auto localId=_mitaskaDeletedViews.take(copy.originalId);
+            auto view=_mitaskaDeletedMedia.take(copy.originalId);
             if(!localId || !session().data().message(localId)) {
-                // The native service bubble is deliberately not a regular
-                // HistoryEntry: no server ID, no unread count, reply, forward,
-                // interaction or sync. The original timestamp is in its label.
-                const auto item=_history->makeMessage({
+                auto flags=MessageFlag::FakeHistoryItem | MessageFlag::Local
+                    | MessageFlag::NoForwards | MessageFlag::HasFromId;
+                if(copy.outgoing)flags|=MessageFlag::Outgoing;
+                auto fields=HistoryItemCommonFields{
                     .id=_history->nextNonHistoryEntryId(),
-                    .flags=MessageFlag::FakeHistoryItem | MessageFlag::Local
-                        | MessageFlag::NoForwards | MessageFlag::HideDisplayDate,
+                    .flags=flags,
+                    .from=copy.outgoing?session().userPeerId():_peer->id,
                     .date=TimeId(copy.sent),
-                },PreparedServiceText{TextWithEntities{copy.text,{}}});
-                localId=item->fullId();
+                };
+                const auto &attachment=copy.attachment;
+                if(attachment.playable()) {
+                    // New local-only document, no remote location, access hash
+                    // or original file reference; playback uses local bytes.
+                    QVector<MTPDocumentAttribute> attributes;
+                    const auto voice=attachment.kind==Mitaska::ArchivedAttachment::Kind::Voice;
+                    if(voice) {
+                        attributes.push_back(MTP_documentAttributeAudio(
+                            MTP_flags(MTPDdocumentAttributeAudio::Flags(MTPDdocumentAttributeAudio::Flag::f_voice)),
+                            MTP_int(int(attachment.durationMs/1000)),MTPstring(),
+                            MTPstring(),MTPbytes()));
+                    } else {
+                        attributes.push_back(MTP_documentAttributeVideo(
+                            MTP_flags(MTPDdocumentAttributeVideo::Flags(MTPDdocumentAttributeVideo::Flag::f_round_message)),
+                            MTP_double(attachment.durationMs/1000.),
+                            MTP_int(attachment.width),MTP_int(attachment.height),
+                            MTPint(),MTPdouble(),MTPstring()));
+                    }
+                    const auto doc=session().data().document(
+                        base::RandomValue<DocumentId>(),0,QByteArray(),TimeId(copy.sent),
+                        attributes,voice?QStringLiteral("audio/ogg"):QStringLiteral("video/mp4"),
+                        InlineImageLocation(),ImageWithLocation(),ImageWithLocation(),
+                        false,0,attachment.bytes.size());
+                    doc->setMitaskaLocalAttachment();
+                    view=doc->createMediaView();
+                    view->setBytes(attachment.bytes);
+                    localId=_history->makeMessage(std::move(fields),doc,
+                        TextWithEntities{copy.text,{}})->fullId();
+                } else {
+                    view.reset();
+                    localId=_history->makeMessage(std::move(fields),
+                        TextWithEntities{copy.text,{}},MTP_messageMediaEmpty())->fullId();
+                }
             }
+            if(view)nextMedia.insert(copy.originalId,std::move(view));
             next.insert(copy.originalId,localId);
             mixed.push_back(localId);
         }
@@ -418,6 +465,7 @@ Data::MessagesSlice ChatWidget::mitaskaMixDeleted(Data::MessagesSlice slice) {
     // are not retained in the native view cache.
     mitaskaClearDeleted();
     _mitaskaDeletedViews=std::move(next);
+    _mitaskaDeletedMedia=std::move(nextMedia);
     slice.ids=std::move(mixed);
     return slice;
 }
@@ -602,9 +650,94 @@ patch('api/api_updates.cpp',
 patch('window/notifications_manager.cpp',
 ('|| (messageType && item->skipNotification())',
  '|| (messageType && (item->skipNotification() || MitaskaDesktop::inFocus(item->history()->session().uniqueId())))'))
+# Use existing Telegram message renderer; the explicit local-only identity
+# distinguishes archived rows from cloud messages and prevents faux checkmarks.
+patch('history/history_item.h',
+('[[nodiscard]] bool isFakeHistoryItem() const {', '''[[nodiscard]] bool isMitaskaDeletedCopy() const {
+        return isLocal() && isFakeHistoryItem() && forbidsForward();
+    }
+    [[nodiscard]] bool isFakeHistoryItem() const {'''))
+patch('history/view/history_view_bottom_info.cpp',
+('result.date = message->dateTime();', '''result.date = message->dateTime();
+    if(item->isMitaskaDeletedCopy()) {
+        result.author=QStringLiteral("⌫ Удалено");
+        return result; // No outgoing ticks, send state or server counters.
+    }'''))
+patch('history/view/history_view_message.cpp',
+('if (!richPageGaps.empty()) {', '''const auto mitaskaOpacity=p.opacity();
+        if(item->isMitaskaDeletedCopy())p.setOpacity(mitaskaOpacity*0.72);
+        if (!richPageGaps.empty()) {'''),
+('''		auto inner = g;
+		paintCommentsButton(p, inner, context);''','''		p.setOpacity(mitaskaOpacity);
+        auto inner = g;
+		paintCommentsButton(p, inner, context);'''))
+patch('data/data_document.h',
+('[[nodiscard]] bool isNull() const;', '''[[nodiscard]] bool isNull() const;
+    void setMitaskaLocalAttachment() {
+        _mitaskaLocalAttachment=true;
+        setForbidsFileSave();
+    }'''),
+('private:\n','private:\n    bool _mitaskaLocalAttachment=false;\n'))
+patch('data/data_document.cpp',
+('bool DocumentData::isNull() const {', '''bool DocumentData::isNull() const {
+    // A locally archived document has no remote location. Its complete
+    // in-memory payload is the only permitted source for playback.
+    if(_mitaskaLocalAttachment) {
+        const auto view=activeMediaView();
+        return !view || view->bytes().isEmpty();
+    }'''))
 patch('data/data_session.cpp',
+('#include "data/data_session.h"','#include "data/data_session.h"\n#include "data/data_document.h"\n#include "data/data_document_media.h"\n#include <QFile>'),
+('void Session::notifyNewItemAdded(not_null<HistoryItem*> item) {', '''namespace {
+void MitaskaCaptureLocalAttachment(not_null<HistoryItem*> item) {
+    const auto history=item->history();
+    const auto peer=history->peer;
+    const auto account=history->session().uniqueId();
+    if(!peer->isUser() || !item->isRegular() || !IsServerMsgId(item->id)
+        || item->isSponsored() || item->isScheduled() || item->isEphemeral()
+        || !item->allowsForward() || item->forbidsSaving() || item->ttlDestroyAt()
+        || !MitaskaDesktop::archiveSelected(account,peer->id.value))return;
+    const auto media=item->media();
+    const auto doc=media?media->document():nullptr;
+    if(!doc || media->ttlSeconds() || doc->forbidsFileSave()
+            || (!doc->isVoiceMessage() && !doc->isVideoMessage()))return;
+    Mitaska::ArchivedAttachment a;
+    a.kind=doc->isVoiceMessage()?Mitaska::ArchivedAttachment::Kind::Voice
+        : Mitaska::ArchivedAttachment::Kind::Round;
+    a.durationMs=doc->duration();
+    if(doc->isVideoMessage()) {
+        a.width=doc->dimensions.width();a.height=doc->dimensions.height();
+    }
+    if(!a.validMetadata())return;
+    // Never initiate a network download, nor open arbitrary filesystem paths.
+    // Only the original document's verified local download or complete memory
+    // payload is considered, while the actual original message still exists.
+    if(doc->size>0 && doc->size<=Mitaska::ArchivedAttachment::MaxBytes) {
+        if(const auto view=doc->activeMediaView())a.bytes=view->bytes();
+        if(a.bytes.size()!=doc->size || !a.playable()) {
+            a.bytes.clear();
+            const auto path=doc->filepath(true);
+            if(!path.isEmpty()) {
+                QFile file(path);
+                if(file.open(QIODevice::ReadOnly) && file.size()==doc->size) {
+                    const auto bytes=file.read(doc->size);
+                    if(bytes.size()==doc->size)a.bytes=bytes;
+                }
+            }
+        }
+        if(a.bytes.size()!=doc->size || !a.playable())a.bytes.clear();
+    }
+    MitaskaDesktop::receiveAttachment(account,peer->id.value,item->id.bare,
+        peer->name(),item->originalText().text,item->date(),item->out(),std::move(a));
+}
+} // namespace
+void Session::notifyNewItemAdded(not_null<HistoryItem*> item) {
+    MitaskaCaptureLocalAttachment(item);'''),
 ('if (const auto item = nonChannelMessage(messageId.v)) {','''if (const auto item = nonChannelMessage(messageId.v)) {
-            if (item->history()->peer->isUser()) MitaskaDesktop::deleted(session().uniqueId(),item->history()->peer->id.value,item->id.bare);'''),
+            if (item->history()->peer->isUser()) {
+                MitaskaCaptureLocalAttachment(item);
+                MitaskaDesktop::deleted(session().uniqueId(),item->history()->peer->id.value,item->id.bare);
+            }'''),
 ('history->rememberDeletedMessage(messageId.v);','''history->rememberDeletedMessage(messageId.v);
             if (history->peer->isUser()) MitaskaDesktop::deleted(session().uniqueId(),history->peer->id.value,messageId.v);'''),
 ('_newItemAdded.fire_copy(item);','''if(item->isRegular() && item->history()->peer->isUser() && !item->isService()

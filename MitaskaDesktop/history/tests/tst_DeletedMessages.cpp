@@ -81,6 +81,7 @@ private slots:
     void excludedMessageTypesAreNotCaptured();
     void accountsAndStorageRoundTrip();
     void clearAccount();
+    void attachmentsPersistAndRemainBounded();
 };
 
 void TestDeletedMessages::captureDeletionAndInlineText() {
@@ -123,6 +124,7 @@ void TestDeletedMessages::excludedMessageTypesAreNotCaptured() {
 
     auto protectedMedia = capture("a", "protected");
     protectedMedia.protectedContent = true;
+    protectedMedia.attachment={ArchivedAttachment::Kind::Voice,1000,0,0,QByteArray("OggS-test")};
     QVERIFY(!archive.capture(protectedMedia));
 
     QVERIFY(archive.deletedMessages("a").isEmpty());
@@ -156,6 +158,59 @@ void TestDeletedMessages::clearAccount() {
     QVERIFY(archive.clearAccount("a"));
     QVERIFY(archive.deletedMessages("a").isEmpty());
     QVERIFY(storage.data.isEmpty());
+}
+
+void TestDeletedMessages::attachmentsPersistAndRemainBounded() {
+    MemoryStorage storage;
+    const auto voiceBytes=QByteArray("OggS-synthetic-test-data");
+    const auto roundBytes=QByteArray::fromHex("00000014667479706d70343200000000");
+    {
+        DeletedMessageArchive archive(&storage);
+        QVERIFY(archive.setSettings("a",{true,30,20*1024*1024}));
+        auto voice=capture("a","voice");
+        voice.text.clear();
+        voice.contentDescription="Voice";
+        voice.attachment={ArchivedAttachment::Kind::Voice,1500,0,0,voiceBytes};
+        QVERIFY(voice.attachment.playable());
+        QVERIFY(archive.capture(voice));
+        // A metadata-only observation never erases previously preserved bytes.
+        voice.attachment.bytes.clear();
+        QVERIFY(archive.capture(voice));
+        QVERIFY(archive.messageDeleted("a","chat","voice"));
+        auto round=capture("a","round");
+        round.attachment={ArchivedAttachment::Kind::Round,2000,240,240,roundBytes};
+        QVERIFY(round.attachment.playable());
+        QVERIFY(archive.capture(round));
+        QVERIFY(archive.messageDeleted("a","chat","round"));
+        auto incomplete=capture("a","missing");
+        incomplete.attachment={ArchivedAttachment::Kind::Voice,1000,0,0,QByteArray("invalid")};
+        QVERIFY(archive.capture(incomplete));
+        QVERIFY(archive.messageDeleted("a","chat","missing"));
+        auto oversize=capture("a","large");
+        oversize.attachment={ArchivedAttachment::Kind::Voice,1000,0,0,
+            QByteArray(ArchivedAttachment::MaxBytes+1,'x')};
+        oversize.attachment.bytes.replace(0,4,"OggS");
+        QVERIFY(archive.capture(oversize));
+        QVERIFY(archive.messageDeleted("a","chat","large"));
+    }
+    DeletedMessageArchive restored(&storage);
+    QVERIFY(restored.loadAccount("a"));
+    const auto voice=restored.inlineCopy("a","chat","voice");
+    const auto round=restored.inlineCopy("a","chat","round");
+    QVERIFY(voice && voice->attachment.playable());
+    QCOMPARE(voice->attachment.bytes,voiceBytes);
+    QCOMPARE(voice->attachment.durationMs,qint64(1500));
+    QVERIFY(round && round->attachment.playable());
+    QCOMPARE(round->attachment.bytes,roundBytes);
+    QCOMPARE(round->attachment.width,240);
+    const auto missing=restored.inlineCopy("a","chat","missing");
+    const auto large=restored.inlineCopy("a","chat","large");
+    QVERIFY(missing && missing->attachment.validMetadata() && missing->attachment.bytes.isEmpty());
+    QVERIFY(large && large->attachment.validMetadata() && large->attachment.bytes.isEmpty());
+    QVERIFY(restored.loadAccount("b"));
+    QVERIFY(restored.deletedMessages("b").isEmpty());
+    QVERIFY(restored.clearAccount("a"));
+    QVERIFY(restored.deletedMessages("a").isEmpty());
 }
 
 QTEST_GUILESS_MAIN(TestDeletedMessages)
