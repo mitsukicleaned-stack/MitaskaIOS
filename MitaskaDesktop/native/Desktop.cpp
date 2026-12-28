@@ -6,6 +6,8 @@
 #include "../history/HistoryBridge.h"
 #include "../history/RecordingWidget.h"
 #include <QtWidgets>
+#include <unordered_map>
+#include <QSet>
 #include "Navigation.h"
 #include "Local.h"
 #include "Storage.h"
@@ -24,6 +26,7 @@ struct Runtime : IMitaskaHost {
     Navigation navigation{&core.settings()};
     Local local{&storage,&core.settings()};
     std::function<void()> translate,downloads;
+    std::function<bool(bool)> applyAutoTranslation;
     ActivityTracker activity;
     RecordingTracker recording;
     TimeService clock;
@@ -56,17 +59,42 @@ struct Runtime : IMitaskaHost {
     }
     ~Runtime(){ delete panel.data(); core.logout(); }
 };
-std::unique_ptr<Runtime> runtime;
+std::unordered_map<quint64,std::unique_ptr<Runtime>> runtimes;
+bool shuttingDown=false;
+Runtime *runtimeFor(quint64 id) {
+    const auto it=runtimes.find(id);
+    return it==runtimes.end()?nullptr:it->second.get();
 }
-void switchAccount(quint64 id) {
-    if(runtime && runtime->account==QString::number(id)) return;
-    runtime.reset();
-    if(!id) return;
+}
+void activateAccount(quint64 id) {
+    if(!id || shuttingDown || runtimeFor(id)) return;
     auto next=std::make_unique<Runtime>();
-    if(next->init(id)) runtime=std::move(next);
+    if(next->init(id)) runtimes.emplace(id,std::move(next));
+}
+void forgetAccount(quint64 id) {
+    const auto it=runtimes.find(id);
+    if(it==runtimes.end())return;
+    // Remove the registry entry before destroying Qt objects; callbacks during
+    // teardown cannot find a runtime whose panel or services are being freed.
+    auto removed=std::move(it->second);
+    runtimes.erase(it);
+}
+void syncAccounts(const QList<quint64> &ids) {
+    if(shuttingDown)return;
+    QSet<quint64> active(ids.begin(),ids.end());
+    QList<quint64> retired;
+    for(const auto &[id,ptr]:runtimes) if(!active.contains(id)) retired.push_back(id);
+    for(const auto id:retired) forgetAccount(id);
+    for(const auto id:ids) activateAccount(id);
+}
+void shutdown() {
+    shuttingDown=true;
+    auto retired=std::move(runtimes);
+    runtimes.clear();
 }
 void observe(quint64 id,quint64 peer,Action action) {
-    if(!runtime || !peer || runtime->account!=QString::number(id)) return;
+    const auto runtime=runtimeFor(id);
+    if(!runtime || !peer) return;
     auto &r=*runtime;
     const auto a=r.account,c=QString::number(peer);
     if(!r.prefs.contains(c)) return;
@@ -84,13 +112,15 @@ void observe(quint64 id,quint64 peer,Action action) {
     }
 }
 void closePanel(quint64 id) {
-    if(runtime && runtime->account==QString::number(id) && runtime->panel)
+    if(const auto runtime=runtimeFor(id);runtime && runtime->panel)
         delete runtime->panel.data();
 }
 void open(quint64 id,quint64 peer,std::function<void(QString)> insert,bool context) {
-    if(!runtime || runtime->account!=QString::number(id)) return;
+    const auto runtime=runtimeFor(id);
+    if(!runtime) return;
     auto &r=*runtime;
     if(r.panel) {r.panel->raise();r.panel->activateWindow();return;}
+    if (r.core.settings().loadDevice().ok()) r.navigation.look.reload();
     auto d=new QDialog;
     d->setAttribute(Qt::WA_DeleteOnClose);
     r.panel=d;
@@ -309,21 +339,50 @@ void open(quint64 id,quint64 peer,std::function<void(QString)> insert,bool conte
     if (!context && !insert) r.navigation.jump={};
     r.navigation.attach(d,tabs,layout);
     r.local.attach(tabs,peer?QString::number(peer):QString(),r.navigation.current.title);
-    r.navigation.attachPalette(d,tabs,layout);
-    if(insert && r.translate && r.downloads){
-        auto buttons=new QHBoxLayout;layout->addLayout(buttons);
-        auto translate=new QPushButton("Перевести черновик через Telegram");
-        auto downloads=new QPushButton("Загрузки Telegram");
-        buttons->addWidget(translate);buttons->addWidget(downloads);
-        QObject::connect(translate,&QPushButton::clicked,d,[d,fn=r.translate]{d->close();fn();});
-        QObject::connect(downloads,&QPushButton::clicked,d,[d,fn=r.downloads]{d->close();fn();});
+    if(context && r.applyAutoTranslation && !r.navigation.current.peerId.isEmpty()) {
+        const auto chat=r.navigation.current.peerId.toULongLong();
+        auto pane=new QWidget;
+        auto column=new QVBoxLayout(pane);
+        tabs->addTab(pane,"Перевод");
+        auto enabled=new QCheckBox("Автоперевод входящих сообщений");
+        enabled->setObjectName("auto-translation");
+        enabled->setChecked(autoTranslationEnabled(id,chat));
+        column->addWidget(enabled);
+        auto note=new QLabel("Язык назначения — из настроек перевода Telegram. Перевод выполняет штатный сервис Telegram для поддерживаемых им языков; ограничения аккаунта и чата сохраняются. Отключите здесь, чтобы вернуться к оригиналам.");
+        note->setWordWrap(true);column->addWidget(note);
+        auto state=new QLabel;state->setWordWrap(true);column->addWidget(state);
+        const auto apply=r.applyAutoTranslation;
+        QObject::connect(enabled,&QCheckBox::clicked,pane,[=](bool value){
+            if(!setAutoTranslationEnabled(id,chat,value)) {
+                enabled->setChecked(autoTranslationEnabled(id,chat));
+                state->setText("Не удалось сохранить настройку");return;
+            }
+            const auto running=apply(value);
+            state->setText(!value?"Автоперевод выключен":running?"Автоперевод включён":"Настройка сохранена; перевод недоступен сейчас. Проверьте настройки, права аккаунта и чата.");
+        });
+        column->addStretch();
     }
+    if(context && (r.downloads || (insert && r.translate))){
+        auto buttons=new QHBoxLayout;layout->addLayout(buttons);
+        if(insert && r.translate) {
+            auto translate=new QPushButton("Перевести черновик через Telegram");
+            buttons->addWidget(translate);
+            QObject::connect(translate,&QPushButton::clicked,d,[d,fn=r.translate]{d->close();fn();});
+        }
+        if(r.downloads) {
+            auto downloads=new QPushButton("Загрузки Telegram");
+            buttons->addWidget(downloads);
+            QObject::connect(downloads,&QPushButton::clicked,d,[d,fn=r.downloads]{d->close();fn();});
+        }
+    }
+    r.navigation.attachPalette(d,tabs,layout);
     d->show();
 }
 }
 void MitaskaDesktop::navigate(quint64 id,quint64 window,quint64 peer,QString name,int kind,qint64 message,
         std::function<bool(quint64,qint64,bool)> jump){
-    if(!runtime||runtime->account!=QString::number(id)||runtime->panel)return;
+    const auto runtime=runtimeFor(id);
+    if(!runtime||runtime->panel)return;
     auto &n=runtime->navigation;
     auto key=QString::number(window);
     auto chat=QString::number(peer);
@@ -334,7 +393,8 @@ void MitaskaDesktop::navigate(quint64 id,quint64 window,quint64 peer,QString nam
     n.current=item;n.folders.upsert(item);
 }
 void MitaskaDesktop::updateFolders(quint64 id,const QList<ChatMeta> &rows) {
-    if (!runtime || runtime->account!=QString::number(id) || runtime->panel) return;
+    const auto runtime=runtimeFor(id);
+    if (!runtime || runtime->panel) return;
     auto &n=runtime->navigation;
     QList<ChatSnapshot> snapshots;
     bool hasCurrent=false;
@@ -349,16 +409,34 @@ void MitaskaDesktop::updateFolders(quint64 id,const QList<ChatMeta> &rows) {
     n.folders.reset(runtime->account,snapshots);
 }
 namespace MitaskaDesktop {
-void tools(quint64 id,std::function<void()> translate,std::function<void()> downloads) {
-    if(!runtime || runtime->account!=QString::number(id) || runtime->panel)return;
+void tools(quint64 id,std::function<void()> translate,std::function<void()> downloads,
+        std::function<bool(bool)> applyAutoTranslation) {
+    const auto runtime=runtimeFor(id);
+    if(!runtime || runtime->panel)return;
     runtime->translate=std::move(translate);
     runtime->downloads=std::move(downloads);
+    runtime->applyAutoTranslation=std::move(applyAutoTranslation);
+}
+bool autoTranslationEnabled(quint64 id,quint64 peer) {
+    const auto runtime=runtimeFor(id);
+    return runtime && peer && runtime->core.settings().value(SettingScope::Account,"autoTranslateChats")
+        .toObject().value(QString::number(peer)).toBool();
+}
+bool setAutoTranslationEnabled(quint64 id,quint64 peer,bool enabled) {
+    const auto runtime=runtimeFor(id);
+    if(!runtime || !peer)return false;
+    auto &settings=runtime->core.settings();
+    auto chats=settings.value(SettingScope::Account,"autoTranslateChats").toObject();
+    if(enabled)chats.insert(QString::number(peer),true);else chats.remove(QString::number(peer));
+    return settings.set(SettingScope::Account,"autoTranslateChats",chats).ok();
 }
 bool inFocus(quint64 id) {
-    return runtime && runtime->account==QString::number(id) && runtime->local.quiet;
+    const auto runtime=runtimeFor(id);
+    return runtime && runtime->local.quiet;
 }
 void receiveText(quint64 id,quint64 peer,qint64 msg,QString title,QString text,qint64 sent,bool outgoing) {
-    if(!runtime||!peer||msg<=0||text.isEmpty()||runtime->account!=QString::number(id))return;
+    const auto runtime=runtimeFor(id);
+    if(!runtime||!peer||msg<=0||text.isEmpty())return;
     auto &l=runtime->local;
     auto c=QString::number(peer),m=QString::number(msg);
     if(!l.ready||!l.selected(c))return;
@@ -368,7 +446,8 @@ void receiveText(quint64 id,quint64 peer,qint64 msg,QString title,QString text,q
     l.removed.capture({l.account,c,m,outgoing?l.account:c,title,text,{},stamp,QDateTime::currentDateTimeUtc(),true});
 }
 void deleted(quint64 id,quint64 peer,qint64 msg) {
-    if(!runtime || runtime->account!=QString::number(id))return;
+    const auto runtime=runtimeFor(id);
+    if(!runtime)return;
     auto &l=runtime->local;
     if(l.ready && l.selected(QString::number(peer)))
         l.removed.messageDeleted(l.account,QString::number(peer),QString::number(msg));

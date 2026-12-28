@@ -4,7 +4,11 @@
 #include <functional>
 namespace MitaskaDesktop {
 enum class Action { Typing, Voice, Round, Video, Upload, Cancel, Incoming, VoiceReceived, RoundReceived, VideoReceived };
-void switchAccount(quint64 id);
+// Account runtimes are independent; only unlocked, authenticated sessions are registered.
+void activateAccount(quint64 id);
+void forgetAccount(quint64 id);
+void syncAccounts(const QList<quint64> &ids);
+void shutdown();
 void observe(quint64 id,quint64 peer,Action action);
 void closePanel(quint64 id);
 void open(quint64 id,quint64 peer=0,std::function<void(QString)> insert={},bool context=false);
@@ -25,5 +29,8 @@ namespace MitaskaDesktop {
 bool inFocus(quint64 id);
 void receiveText(quint64 id,quint64 peer,qint64 msg,QString title,QString text,qint64 sent,bool outgoing);
 void deleted(quint64 id,quint64 peer,qint64 msg);
-void tools(quint64 id,std::function<void()> translate,std::function<void()> downloads);
+void tools(quint64 id,std::function<void()> translate,std::function<void()> downloads,
+    std::function<bool(bool)> applyAutoTranslation={});
+bool autoTranslationEnabled(quint64 id,quint64 peer);
+bool setAutoTranslationEnabled(quint64 id,quint64 peer,bool enabled);
 }

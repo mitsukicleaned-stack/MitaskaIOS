@@ -22,6 +22,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             Telegram/SourceFiles/core
+            Telegram/SourceFiles/main
             Telegram/SourceFiles/settings/sections
             Telegram/SourceFiles/history
             Telegram/SourceFiles/window

@@ -15,13 +15,29 @@ def patch(file,*changes):
     path.write_text('#include "Mitaska/native/Desktop.h"\n'+code,encoding='utf8')
 
 patch('core/application.cpp',
-('Application::~Application() {','Application::~Application() {\n    MitaskaDesktop::switchAccount(0);'),
-('_shouldLockAt = 0;\n\t}, _lifetime);','''_shouldLockAt = 0;
-        const auto primary = passcodeLocked() ? nullptr : maybePrimarySession();
-        MitaskaDesktop::switchAccount(primary ? primary->uniqueId() : 0);
-    }, _lifetime);'''),
-('if (session && !UpdaterDisabled()) {','''MitaskaDesktop::switchAccount((session && !passcodeLocked()) ? session->uniqueId() : 0);
+('Application::~Application() {','Application::~Application() {\n    MitaskaDesktop::shutdown();'),
+('passcodeLockChanges(\n\t) | rpl::on_next([=] {\n\t\t_shouldLockAt = 0;', '''const auto syncMitaska = [=] {
+        QList<quint64> active;
+        if (!passcodeLocked()) {
+            for (const auto &[index,account] : _domain->accounts()) {
+                if (const auto session=account->maybeSession()) active.push_back(session->uniqueId());
+            }
+        }
+        MitaskaDesktop::syncAccounts(active);
+    };
+    passcodeLockChanges(
+    ) | rpl::on_next([=] {
+        _shouldLockAt = 0;
+        syncMitaska();'''),
+('if (session && !UpdaterDisabled()) {','''syncMitaska();
         if (session && !UpdaterDisabled()) {'''))
+patch('main/main_account.cpp',
+('_sessionValue = _session.get();','''_sessionValue = _session.get();
+    if (!Core::App().passcodeLocked() && !Core::Quitting())
+        MitaskaDesktop::activateAccount(_session->uniqueId());'''),
+('_destroyingSession = true;\n\t_sessionValue = nullptr;','''_destroyingSession = true;
+    MitaskaDesktop::forgetAccount(_session->uniqueId());
+    _sessionValue = nullptr;'''))
 patch('settings/sections/settings_main.cpp',
 ('\t\tBuildSectionButtons(builder);','''BuildSectionButtons(builder);
         AddButtonWithIcon(container, rpl::single(QStringLiteral("Mitaska")),
@@ -47,6 +63,7 @@ patch('history/history_widget.cpp',
 #include "Mitaska/native/PanelShortcut.h"
 #include "Mitaska/native/FolderBridge.h"
 #include "Mitaska/native/DraftGuard.h"
+#include "Mitaska/native/TranslationBridge.h"
 #include "boxes/translate_box.h"
 #include "info/info_memento.h"
 #include "info/downloads/info_downloads_widget.h"'''),
@@ -94,6 +111,9 @@ patch('history/history_widget.cpp',
                 MsgId(),TextWithEntities{text,{}},false));
         }, [weak=QPointer<HistoryWidget>(this)] {
             if(weak) weak->controller()->showSection(Info::Downloads::Make(weak->session().user()));
+        }, [weak=QPointer<HistoryWidget>(this),peerId](bool enabled) {
+            if(!weak || !weak->isVisible() || !weak->_history || !weak->_peer || weak->_peer->id!=peerId) return false;
+            return MitaskaDesktop::refreshAutoTranslation(weak->_history,enabled);
         });
     std::function<void(QString)> insert;
     if (canInsert) insert=[=, weak=QPointer<HistoryWidget>(this)](QString text) {
@@ -182,6 +202,7 @@ patch('history/view/history_view_chat_section.cpp',
 #include <QPointer>
 #include "Mitaska/native/FolderBridge.h"
 #include "Mitaska/native/DraftGuard.h"
+#include "Mitaska/native/TranslationBridge.h"
 #include "boxes/translate_box.h"
 #include "info/info_memento.h"
 #include "info/downloads/info_downloads_widget.h"'''),
@@ -233,6 +254,9 @@ patch('history/view/history_view_chat_section.cpp',
                     MsgId(),TextWithEntities{text,{}},false));
         }, [weak=QPointer<ChatWidget>(this)] {
             if (weak) weak->controller()->showSection(Info::Downloads::Make(weak->session().user()));
+        }, [weak=QPointer<ChatWidget>(this),view,peerId](bool enabled) {
+            if(!weak || !weak->isVisible() || weak->_id!=view || weak->_peer->id!=peerId) return false;
+            return MitaskaDesktop::refreshAutoTranslation(weak->session().data().history(weak->_peer),enabled);
         });
     std::function<void(QString)> insert;
     if (field) insert=[weak=QPointer<ChatWidget>(this),currentField](QString text) {
@@ -245,6 +269,35 @@ patch('history/view/history_view_chat_section.cpp',
 }
 
 bool ChatWidget::insertTextAtCursor(const QString &text) {'''))
+patch('history/history.h',
+('void translateTo(LanguageId id);','''void translateTo(LanguageId id);
+    void mitaskaAutoTranslateTo(LanguageId id);'''),
+('std::unique_ptr<HistoryTranslation> _translation;','''std::unique_ptr<HistoryTranslation> _translation;
+    bool _mitaskaOwnsTranslation=false;'''))
+patch('history/history.cpp',
+('void History::translateTo(LanguageId id) {','''void History::mitaskaAutoTranslateTo(LanguageId id) {
+    if (!id) {
+        if (_mitaskaOwnsTranslation) {
+            _mitaskaOwnsTranslation=false;
+            translateTo({});
+        }
+        return;
+    }
+    if (translatedTo()==id) return;
+    if (!_translation) _translation=std::make_unique<HistoryTranslation>(this,LanguageId());
+    _mitaskaOwnsTranslation=true;
+    translateTo(id);
+}
+void History::translateTo(LanguageId id) {'''))
+patch('history/view/history_view_translate_tracker.cpp',
+('#include "history/view/history_view_translate_tracker.h"','''#include "history/view/history_view_translate_tracker.h"
+#include "Mitaska/native/TranslationBridge.h"'''),
+('void TranslateTracker::startBunch() {','''void TranslateTracker::startBunch() {
+    // Explicit, per-account opt-in: ask the existing provider to translate visible
+    // messages, including short/mixed-language chats, without waiting for detection.
+    // The bridge keeps all native session/peer eligibility checks.
+    MitaskaDesktop::refreshAutoTranslation(_history,MitaskaDesktop::autoTranslationEnabled(
+        _history->session().uniqueId(),_history->peer->id.value));'''))
 patch('window/main_window.cpp',
 ('const auto title = user.isEmpty() ? u"Telegram"_q : user;',
  'const auto title = user.isEmpty() ? u"Mitaska"_q : user;'),

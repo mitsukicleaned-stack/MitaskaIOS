@@ -20,7 +20,7 @@ using namespace MitaskaDesktop;
 #define VERIFY(x) do{if(!(x)){qWarning("Failed at %d",__LINE__);return 1;}}while(false)
 int main(int argc,char **argv) {
     QApplication app(argc,argv);
-    struct Cleanup { ~Cleanup(){ switchAccount(0); } } cleanup;
+    struct Cleanup { ~Cleanup(){ syncAccounts({}); } } cleanup;
     const auto panelMods=Qt::ControlModifier | Qt::AltModifier;
     VERIFY(matchesPanelShortcut(Qt::Key_M,panelMods));
     VERIFY(matchesPanelShortcut(0x042C,panelMods,0x4d)); // RU keyboard on Windows.
@@ -52,7 +52,8 @@ int main(int argc,char **argv) {
     const DraftGuard destroyed{QTextCursor(temporary.get())};
     temporary.reset();
     VERIFY(!destroyed.matches(composer.textCursor()));
-    switchAccount(123);
+    syncAccounts({123});
+    auto runtime=runtimeFor(123);
     VERIFY(runtime);
     const auto categoryId=runtime->replies.addCategory("QA category");
     VERIFY(categoryId.ok());
@@ -181,11 +182,12 @@ int main(int argc,char **argv) {
     VERIFY(click("Вставить") && inserted.startsWith("Изменено ") && !inserted.contains("{date}"));
     VERIFY(composer.toPlainText()=="abc"+inserted+" XYZ");
     VERIFY(!draft.matches(composer.textCursor()));
-    switchAccount(0);
-    VERIFY(!dialog && !runtime);
-    switchAccount(124);
-    VERIFY(runtime && runtime->replies.search("").isEmpty());
-    switchAccount(123);
+    syncAccounts({});
+    VERIFY(!dialog && !runtimeFor(123));
+    syncAccounts({124});
+    VERIFY(runtimeFor(124) && runtimeFor(124)->replies.search("").isEmpty());
+    syncAccounts({123});
+    runtime=runtimeFor(123);
     VERIFY(runtime && runtime->replies.search("").size()==1);
     VERIFY(runtime->navigation.look.current().scheme=="dark" && runtime->navigation.look.current().density==12);
     VERIFY(runtime->local.archive.messages("123","42").size()==1);
@@ -230,9 +232,10 @@ int main(int argc,char **argv) {
     nav.rememberJump();nav.visit("window-A",one);
     VERIFY(nav.rewind.move("window-A",one,D::Forward,available)==two);
     VERIFY(!nav.rewind.move("window-B",other,D::Back,available));
-    switchAccount(0);
-    VERIFY(!runtime);
-    switchAccount(123);
+    syncAccounts({});
+    VERIFY(!runtimeFor(123));
+    syncAccounts({123});
+    runtime=runtimeFor(123);
     VERIFY(runtime && runtime->navigation.commands.savedFavorites("123").contains("mitaska.tab.Фокус"));
     bool jumpSucceeds=false;
     int attempts=0;
@@ -263,8 +266,53 @@ int main(int argc,char **argv) {
     VERIFY(click("Открыть закладку") && bookmarkJumped);
     QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
     VERIFY(!dialog);
-    switchAccount(124);
-    VERIFY(runtime && runtime->navigation.commands.savedFavorites("124").isEmpty());
-    switchAccount(0);
+    // Two simultaneously signed-in accounts, including same peer identifiers:
+    // switching the active/main window must not destroy the other runtime.
+    syncAccounts({123,124});
+    auto second=runtimeFor(124);
+    VERIFY(runtime==runtimeFor(123) && second && second!=runtime);
+    VERIFY(second->navigation.commands.savedFavorites("124").isEmpty());
+    VERIFY(second->replies.search("").isEmpty());
+    navigate(123,1,42,"first account",0,5,[](quint64,qint64,bool){return true;});
+    navigate(124,2,42,"second account",0,6,[](quint64,qint64,bool){return true;});
+    bool firstApplied=false,secondApplied=false;
+    tools(123,{},[]{},[&](bool enabled){firstApplied=enabled;return true;});
+    tools(124,{},[]{},[&](bool enabled){secondApplied=enabled;return true;});
+    MitaskaDesktop::open(123,42,{},true);
+    MitaskaDesktop::open(124,42,{},true);
+    auto firstPanel=runtime->panel;
+    auto secondPanel=second->panel;
+    VERIFY(firstPanel && secondPanel && firstPanel!=secondPanel);
+    auto firstTranslate=firstPanel->findChild<QCheckBox*>("auto-translation");
+    auto secondTranslate=secondPanel->findChild<QCheckBox*>("auto-translation");
+    VERIFY(firstTranslate && secondTranslate && !firstTranslate->isChecked() && !secondTranslate->isChecked());
+    firstTranslate->click();
+    VERIFY(firstApplied && !secondApplied && autoTranslationEnabled(123,42) && !autoTranslationEnabled(124,42));
+    // Opt in per account and verify observed events never cross accounts.
+    runtime->prefs.insert("42",QJsonObject{{"typing",true},{"recording",true}});
+    runtime->apply("42");
+    second->prefs.insert("42",QJsonObject{{"typing",true},{"recording",true}});
+    second->apply("42");
+    observe(124,42,Action::Typing);observe(124,42,Action::Cancel);
+    VERIFY(second->activity.history()->events("124","42").size()==1);
+    VERIFY(runtime->activity.history()->events("123","42").isEmpty());
+    VERIFY(second->local.selectChat("42","second",true));
+    receiveText(124,42,22,"second","second synthetic",stamp,false);
+    deleted(124,42,22);
+    VERIFY(second->local.archive.messages("124","42").size()==1);
+    VERIFY(second->local.removed.deletedMessages("124").size()==1);
+    VERIFY(runtime->local.archive.messages("123","42").size()==1);
+    syncAccounts({124,123});
+    VERIFY(runtimeFor(123)==runtime && runtimeFor(124)==second && firstPanel && secondPanel);
+    forgetAccount(124);
+    VERIFY(!runtimeFor(124) && !secondPanel && firstPanel);
+    syncAccounts({});
+    VERIFY(!firstPanel && !runtimeFor(123) && !autoTranslationEnabled(123,42));
+    syncAccounts({123,124});
+    VERIFY(autoTranslationEnabled(123,42) && !autoTranslationEnabled(124,42));
+    VERIFY(runtimeFor(124)->activity.history()->events("124","42").isEmpty());
+    VERIFY(setAutoTranslationEnabled(123,42,false));
+    VERIFY(!autoTranslationEnabled(123,42));
+    syncAccounts({});
     return 0;
 }
