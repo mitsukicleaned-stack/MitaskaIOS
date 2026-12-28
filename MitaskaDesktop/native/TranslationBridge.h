@@ -59,10 +59,10 @@ inline void requestDraftTranslation(Main::Session &session,QString text,QObject 
     provider->request(std::move(request),target,[guard=QPointer<QObject>(owner),done=std::move(done)](Ui::TranslateProviderResult result){
         if(!guard)return;
         guard->deleteLater();
-        if(result.error!=Ui::TranslateProviderError::None || result.text.text.trimmed().isEmpty()) {
+        if(result.error!=Ui::TranslateProviderError::None || !result.text || result.text->text.trimmed().isEmpty()) {
             done({},QStringLiteral("Сервис Telegram не вернул перевод"));return;
         }
-        done(result.text.text,{});
+        done(result.text->text,{});
     });
 }
 }
